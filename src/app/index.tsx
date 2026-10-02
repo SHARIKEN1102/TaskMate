@@ -1,0 +1,827 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { Session } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
+import * as Location from "expo-location";
+import { useEffect, useMemo, useState } from "react";
+import { Alert, FlatList, ScrollView, Text, TextInput, TouchableOpacity, View, useColorScheme } from "react-native";
+import { WebView } from "react-native-webview";
+
+const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
+const SUPABASE_KEY = "sb_publishable__hs5cjRg1XbGl2auJQWMfg_VY2M0thO";
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: {
+    storage: AsyncStorage,
+    autoRefreshToken: true,
+    persistSession: true,
+    detectSessionInUrl: false,
+  },
+});
+
+type DbPro = { id: string; name: string; trade: string; rating: number | null; lat: number; lng: number };
+type Pro = DbPro & { km: number; mins: number };
+type Profile = { full_name: string | null; role: string };
+type Req = {
+  id: string;
+  message: string | null;
+  customer_name: string | null;
+  customer_lat: number | null;
+  customer_lng: number | null;
+  status: string;
+  created_at: string;
+};
+type MyReq = {
+  id: string;
+  message: string | null;
+  status: string;
+  created_at: string;
+  pros: { name: string; trade: string } | { name: string; trade: string }[] | null;
+};
+
+const CATEGORIES = [
+  "All",
+  "Plumber",
+  "Electrician",
+  "Mechanic",
+  "Painter",
+  "Landscaper",
+  "Hairstylist",
+  "Photographer",
+  "Gadget repair",
+  "Metal fabricator",
+  "Woodworker",
+];
+
+function ratingText(r: number | null) {
+  return r ? `⭐ ${r}` : "New";
+}
+
+function useTheme() {
+  const isDark = useColorScheme() === "dark";
+  return {
+    isDark,
+    bg: isDark ? "#000000" : "#ffffff",
+    text: isDark ? "#ffffff" : "#000000",
+    subtext: isDark ? "#bbbbbb" : "#555555",
+    card: isDark ? "#1c1c1e" : "#f2f2f7",
+  };
+}
+
+function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number) {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const a =
+    Math.sin(toRad(lat2 - lat1) / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(toRad(lng2 - lng1) / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<style>html, body, #map { height: 100%; margin: 0; }</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+  var me = ${JSON.stringify(me)};
+  var pros = ${JSON.stringify(pros)};
+  var map = L.map('map').setView([me.lat, me.lng], 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  L.circleMarker([me.lat, me.lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#0a7cff', fillOpacity: 1 })
+    .addTo(map).bindPopup('You are here');
+  function openPro(id) { window.ReactNativeWebView.postMessage(String(id)); }
+  pros.forEach(function (p) {
+    L.marker([p.lat, p.lng]).addTo(map).bindPopup(
+      '<b>' + p.name + '</b><br>' + p.trade + ' · ' + p.km.toFixed(1) + ' km<br>' +
+      '<button data-id="' + p.id + '" onclick="openPro(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View profile</button>'
+    );
+  });
+</script>
+</body>
+</html>`;
+}
+
+function AuthScreen() {
+  const { bg, text, subtext, card } = useTheme();
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [role, setRole] = useState<"customer" | "pro">("customer");
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (!email.trim() || !password) {
+      Alert.alert("Missing details", "Please enter your email and password.");
+      return;
+    }
+    if (mode === "signup" && !fullName.trim()) {
+      Alert.alert("Missing details", "Please enter your full name.");
+      return;
+    }
+    setBusy(true);
+    if (mode === "signup") {
+      const { error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: { data: { full_name: fullName.trim(), role } },
+      });
+      if (error) Alert.alert("Sign up failed", error.message);
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) Alert.alert("Login failed", error.message);
+    }
+    setBusy(false);
+  }
+
+  const inputStyle = { backgroundColor: card, color: text, padding: 14, borderRadius: 12, marginBottom: 12 };
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: bg }}
+      contentContainerStyle={{ paddingTop: 90, paddingHorizontal: 20, paddingBottom: 40 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Text style={{ fontSize: 36, fontWeight: "bold", color: text }}>TaskMate</Text>
+      <Text style={{ color: subtext, marginBottom: 28 }}>Find trusted pros near you</Text>
+
+      <Text style={{ fontSize: 20, fontWeight: "bold", color: text, marginBottom: 14 }}>
+        {mode === "login" ? "Log in" : "Create your account"}
+      </Text>
+
+      {mode === "signup" && (
+        <>
+          <View style={{ flexDirection: "row", marginBottom: 12 }}>
+            {(["customer", "pro"] as const).map((r) => (
+              <TouchableOpacity
+                key={r}
+                onPress={() => setRole(r)}
+                style={{
+                  flex: 1,
+                  padding: 12,
+                  alignItems: "center",
+                  borderRadius: 10,
+                  marginRight: r === "customer" ? 8 : 0,
+                  backgroundColor: role === r ? "#0a7cff" : card,
+                }}
+              >
+                <Text style={{ color: role === r ? "#ffffff" : text, fontWeight: "bold" }}>
+                  {r === "customer" ? "I need a pro" : "I am a pro"}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <TextInput
+            value={fullName}
+            onChangeText={setFullName}
+            placeholder="Full name"
+            placeholderTextColor={subtext}
+            style={inputStyle}
+          />
+        </>
+      )}
+
+      <TextInput
+        value={email}
+        onChangeText={setEmail}
+        placeholder="Email"
+        placeholderTextColor={subtext}
+        autoCapitalize="none"
+        keyboardType="email-address"
+        style={inputStyle}
+      />
+      <TextInput
+        value={password}
+        onChangeText={setPassword}
+        placeholder="Password (at least 6 characters)"
+        placeholderTextColor={subtext}
+        secureTextEntry
+        autoCapitalize="none"
+        style={inputStyle}
+      />
+
+      <TouchableOpacity
+        onPress={submit}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 16,
+          borderRadius: 12,
+          alignItems: "center",
+          marginTop: 4,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+          {busy ? "Please wait..." : mode === "login" ? "Log in" : "Sign up"}
+        </Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity onPress={() => setMode(mode === "login" ? "signup" : "login")} style={{ marginTop: 20 }}>
+        <Text style={{ color: "#0a7cff", textAlign: "center" }}>
+          {mode === "login" ? "New here? Create an account" : "Already have an account? Log in"}
+        </Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
+function ProHome({ name, userId }: { name: string; userId: string }) {
+  const { bg, text, subtext, card } = useTheme();
+  const [listing, setListing] = useState<DbPro | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [trade, setTrade] = useState("Plumber");
+  const [saving, setSaving] = useState(false);
+  const [requests, setRequests] = useState<Req[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function loadRequests(proId: string) {
+    setRefreshing(true);
+    const { data, error } = await supabase
+      .from("requests")
+      .select("*")
+      .eq("pro_id", proId)
+      .order("created_at", { ascending: false });
+    if (error) Alert.alert("Could not load requests", error.message);
+    else setRequests(data ?? []);
+    setRefreshing(false);
+  }
+
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase.from("pros").select("*").eq("user_id", userId).maybeSingle();
+      if (data) {
+        setListing({ ...data, rating: data.rating == null ? null : Number(data.rating) });
+        await loadRequests(data.id);
+      }
+      setLoading(false);
+    })();
+  }, [userId]);
+
+  async function createListing() {
+    setSaving(true);
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== "granted") {
+      setSaving(false);
+      Alert.alert("Location needed", "Please allow location so customers can find you on the map.");
+      return;
+    }
+    const pos = await Location.getCurrentPositionAsync({});
+    const { data, error } = await supabase
+      .from("pros")
+      .insert({ user_id: userId, name, trade, rating: null, lat: pos.coords.latitude, lng: pos.coords.longitude })
+      .select()
+      .single();
+    setSaving(false);
+    if (error) {
+      Alert.alert("Could not create listing", error.message);
+      return;
+    }
+    setListing({ ...data, rating: null });
+  }
+
+  async function answer(id: string, status: "accepted" | "declined") {
+    const { error } = await supabase.from("requests").update({ status }).eq("id", id);
+    if (error) {
+      Alert.alert("Could not update request", error.message);
+      return;
+    }
+    setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
+  }
+
+  const header = (
+    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+      <Text style={{ fontSize: 28, fontWeight: "bold", color: text }}>TaskMate</Text>
+      <TouchableOpacity
+        onPress={() => supabase.auth.signOut()}
+        style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
+      >
+        <Text style={{ color: text }}>Log out</Text>
+      </TouchableOpacity>
+    </View>
+  );
+
+  if (loading) {
+    return (
+      <View style={{ flex: 1, paddingTop: 60, paddingHorizontal: 16, backgroundColor: bg }}>
+        {header}
+        <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>Loading...</Text>
+      </View>
+    );
+  }
+
+  if (!listing) {
+    return (
+      <ScrollView
+        style={{ flex: 1, backgroundColor: bg }}
+        contentContainerStyle={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 40 }}
+      >
+        {header}
+        <Text style={{ color: subtext, marginBottom: 20 }}>Welcome, {name}</Text>
+
+        <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginBottom: 6 }}>Set up your listing</Text>
+        <Text style={{ color: subtext, marginBottom: 14 }}>
+          Choose your trade. Your current location will be used so customers can find you on the map.
+        </Text>
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+          {CATEGORIES.slice(1).map((c) => (
+            <TouchableOpacity
+              key={c}
+              onPress={() => setTrade(c)}
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderRadius: 20,
+                marginRight: 8,
+                marginBottom: 8,
+                backgroundColor: trade === c ? "#0a7cff" : card,
+              }}
+            >
+              <Text style={{ color: trade === c ? "#ffffff" : text }}>{c}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <TouchableOpacity
+          onPress={createListing}
+          disabled={saving}
+          style={{
+            backgroundColor: saving ? "#6aa9f5" : "#0a7cff",
+            padding: 16,
+            borderRadius: 12,
+            marginTop: 16,
+            alignItems: "center",
+          }}
+        >
+          <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+            {saving ? "Creating..." : "Create my listing"}
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      <View style={{ paddingHorizontal: 16 }}>{header}</View>
+      <FlatList
+        data={requests}
+        keyExtractor={(r) => r.id}
+        refreshing={refreshing}
+        onRefresh={() => loadRequests(listing.id)}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+        ListHeaderComponent={
+          <View style={{ marginBottom: 12 }}>
+            <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+              <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>{listing.name}</Text>
+              <Text style={{ color: subtext }}>
+                {listing.trade} · {ratingText(listing.rating)}
+              </Text>
+            </View>
+            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>Requests</Text>
+            <Text style={{ color: subtext }}>Pull down to refresh</Text>
+          </View>
+        }
+        ListEmptyComponent={
+          <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>No requests yet</Text>
+        }
+        renderItem={({ item }) => {
+          const km =
+            item.customer_lat != null && item.customer_lng != null
+              ? distanceKm(listing.lat, listing.lng, item.customer_lat, item.customer_lng).toFixed(1)
+              : null;
+          const statusColor = item.status === "accepted" ? "#30d158" : item.status === "declined" ? "#ff453a" : "#ff9f0a";
+          return (
+            <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
+              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.customer_name || "Customer"}</Text>
+                <Text style={{ color: statusColor, fontWeight: "bold" }}>{item.status}</Text>
+              </View>
+              <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
+              <Text style={{ color: subtext, marginTop: 8 }}>
+                {km ? `${km} km from you · ` : ""}
+                {new Date(item.created_at).toLocaleString()}
+              </Text>
+
+              {item.status === "pending" && (
+                <View style={{ flexDirection: "row", marginTop: 12 }}>
+                  <TouchableOpacity
+                    onPress={() => answer(item.id, "accepted")}
+                    style={{ flex: 1, backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginRight: 8 }}
+                  >
+                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Accept</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => answer(item.id, "declined")}
+                    style={{ flex: 1, backgroundColor: "#ff453a", padding: 12, borderRadius: 10, alignItems: "center" }}
+                  >
+                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Decline</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          );
+        }}
+      />
+    </View>
+  );
+}
+
+function MyRequests() {
+  const { text, subtext, card } = useTheme();
+  const [items, setItems] = useState<MyReq[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+
+  async function load(showSpinner: boolean) {
+    if (showSpinner) setRefreshing(true);
+    const { data, error: err } = await supabase
+      .from("requests")
+      .select("id, message, status, created_at, pros(name, trade)")
+      .order("created_at", { ascending: false });
+    if (err) {
+      setError(err.message);
+    } else {
+      setError("");
+      setItems((data ?? []) as unknown as MyReq[]);
+    }
+    if (showSpinner) setRefreshing(false);
+  }
+
+  useEffect(() => {
+    load(false);
+    const timer = setInterval(() => load(false), 10000);
+    return () => clearInterval(timer);
+  }, []);
+
+  if (error) {
+    return (
+      <Text style={{ color: "#ff453a", textAlign: "center", marginTop: 40, marginHorizontal: 16 }}>
+        Could not load requests: {error}
+      </Text>
+    );
+  }
+  if (!items) {
+    return <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>Loading...</Text>;
+  }
+
+  return (
+    <FlatList
+      data={items}
+      keyExtractor={(r) => r.id}
+      refreshing={refreshing}
+      onRefresh={() => load(true)}
+      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 40 }}
+      ListEmptyComponent={
+        <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>
+          You have not sent any requests yet.
+        </Text>
+      }
+      renderItem={({ item }) => {
+        const pro = Array.isArray(item.pros) ? item.pros[0] : item.pros;
+        const statusColor = item.status === "accepted" ? "#30d158" : item.status === "declined" ? "#ff453a" : "#ff9f0a";
+        const statusLabel =
+          item.status === "accepted"
+            ? "Accepted ✅"
+            : item.status === "declined"
+            ? "Declined"
+            : "Waiting for reply";
+        return (
+          <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{pro?.name ?? "Pro"}</Text>
+              <Text style={{ color: statusColor, fontWeight: "bold" }}>{statusLabel}</Text>
+            </View>
+            {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
+            <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
+            <Text style={{ color: subtext, marginTop: 8 }}>{new Date(item.created_at).toLocaleString()}</Text>
+          </View>
+        );
+      }}
+    />
+  );
+}
+
+function CustomerHome({ name }: { name: string }) {
+  const { bg, text, subtext, card } = useTheme();
+
+  const [tab, setTab] = useState<"find" | "requests">("find");
+  const [category, setCategory] = useState("All");
+  const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<Pro | null>(null);
+  const [view, setView] = useState<"list" | "map">("list");
+  const [me, setMe] = useState<{ lat: number; lng: number } | null>(null);
+  const [status, setStatus] = useState("Finding your location...");
+  const [dbPros, setDbPros] = useState<DbPro[] | null>(null);
+  const [dbError, setDbError] = useState("");
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const { status: perm } = await Location.requestForegroundPermissionsAsync();
+      if (perm !== "granted") {
+        setStatus("Location permission denied. Please allow it in your phone settings.");
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({});
+      setMe({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+    })();
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await supabase.from("pros").select("*");
+      if (error) {
+        setDbError(error.message);
+      } else {
+        setDbPros((data ?? []).map((p: any) => ({ ...p, rating: p.rating == null ? null : Number(p.rating) })));
+      }
+    })();
+  }, []);
+
+  const pros: Pro[] =
+    me && dbPros
+      ? dbPros
+          .map((p) => {
+            const km = distanceKm(me.lat, me.lng, p.lat, p.lng);
+            return { ...p, km, mins: Math.max(1, Math.round((km / 30) * 60)) };
+          })
+          .sort((a, b) => a.km - b.km)
+      : [];
+
+  const results = pros.filter(
+    (p) =>
+      (category === "All" || p.trade === category) &&
+      p.name.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const mapHtml = useMemo(() => (me ? buildMapHtml(me, results) : ""), [me, dbPros, category, search]);
+
+  async function sendRequest() {
+    if (!selected) return;
+    setSending(true);
+    const { error } = await supabase.from("requests").insert({
+      pro_id: selected.id,
+      message: message.trim() || null,
+      customer_name: name,
+      customer_lat: me?.lat ?? null,
+      customer_lng: me?.lng ?? null,
+    });
+    setSending(false);
+    if (error) {
+      Alert.alert("Could not send request", error.message);
+      return;
+    }
+    Alert.alert("Request sent", `${selected.name} will reply soon.`);
+    setMessage("");
+    setSelected(null);
+    setTab("requests");
+  }
+
+  if (selected) {
+    return (
+      <ScrollView
+        style={{ flex: 1, backgroundColor: bg }}
+        contentContainerStyle={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <TouchableOpacity
+          onPress={() => {
+            setSelected(null);
+            setMessage("");
+          }}
+        >
+          <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+        </TouchableOpacity>
+
+        <Text style={{ fontSize: 28, fontWeight: "bold", color: text, marginTop: 24 }}>{selected.name}</Text>
+        <Text style={{ color: subtext, fontSize: 16 }}>
+          {selected.trade} · {ratingText(selected.rating)}
+        </Text>
+
+        <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 20 }}>
+          <Text style={{ color: text }}>{selected.km.toFixed(1)} km away</Text>
+          <Text style={{ color: text, marginTop: 4 }}>Arrives in about {selected.mins} min</Text>
+        </View>
+
+        <Text style={{ color: text, fontWeight: "bold", marginTop: 24, marginBottom: 8 }}>Describe the job</Text>
+        <TextInput
+          value={message}
+          onChangeText={setMessage}
+          placeholder="e.g. My kitchen sink is leaking"
+          placeholderTextColor={subtext}
+          multiline
+          style={{
+            backgroundColor: card,
+            color: text,
+            padding: 12,
+            borderRadius: 12,
+            minHeight: 100,
+            textAlignVertical: "top",
+          }}
+        />
+
+        <TouchableOpacity
+          onPress={sendRequest}
+          disabled={sending}
+          style={{
+            backgroundColor: sending ? "#6aa9f5" : "#0a7cff",
+            padding: 16,
+            borderRadius: 12,
+            marginTop: 24,
+            alignItems: "center",
+          }}
+        >
+          <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+            {sending ? "Sending..." : `Request ${selected.trade}`}
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginHorizontal: 16 }}>
+        <Text style={{ fontSize: 28, fontWeight: "bold", color: text }}>TaskMate</Text>
+        <TouchableOpacity
+          onPress={() => supabase.auth.signOut()}
+          style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
+        >
+          <Text style={{ color: text }}>Log out</Text>
+        </TouchableOpacity>
+      </View>
+      <Text style={{ color: subtext, marginLeft: 16, marginBottom: 12 }}>Hi {name}, here are pros near you</Text>
+
+      <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 12 }}>
+        {(["find", "requests"] as const).map((t) => (
+          <TouchableOpacity
+            key={t}
+            onPress={() => setTab(t)}
+            style={{
+              flex: 1,
+              padding: 10,
+              alignItems: "center",
+              borderRadius: 10,
+              marginRight: t === "find" ? 8 : 0,
+              backgroundColor: tab === t ? "#0a7cff" : card,
+            }}
+          >
+            <Text style={{ color: tab === t ? "#ffffff" : text, fontWeight: "bold" }}>
+              {t === "find" ? "Find pros" : "My requests"}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {tab === "requests" ? (
+        <MyRequests />
+      ) : (
+        <>
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search by name"
+            placeholderTextColor={subtext}
+            style={{ backgroundColor: card, color: text, marginHorizontal: 16, padding: 12, borderRadius: 12 }}
+          />
+
+          <View style={{ height: 60, marginTop: 12 }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, alignItems: "center" }}>
+              {CATEGORIES.map((c) => (
+                <TouchableOpacity
+                  key={c}
+                  onPress={() => setCategory(c)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 20,
+                    marginRight: 8,
+                    backgroundColor: category === c ? "#0a7cff" : card,
+                  }}
+                >
+                  <Text style={{ color: category === c ? "#ffffff" : text }}>{c}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+
+          <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 8 }}>
+            {(["list", "map"] as const).map((v) => (
+              <TouchableOpacity
+                key={v}
+                onPress={() => setView(v)}
+                style={{
+                  flex: 1,
+                  padding: 10,
+                  alignItems: "center",
+                  borderRadius: 10,
+                  marginRight: v === "list" ? 8 : 0,
+                  backgroundColor: view === v ? "#0a7cff" : card,
+                }}
+              >
+                <Text style={{ color: view === v ? "#ffffff" : text, fontWeight: "bold" }}>{v === "list" ? "List" : "Map"}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {!me ? (
+            <Text style={{ color: subtext, textAlign: "center", marginTop: 40, marginHorizontal: 16 }}>{status}</Text>
+          ) : dbError ? (
+            <Text style={{ color: "#ff453a", textAlign: "center", marginTop: 40, marginHorizontal: 16 }}>
+              Could not load pros: {dbError}
+            </Text>
+          ) : !dbPros ? (
+            <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>Loading pros...</Text>
+          ) : view === "map" ? (
+            <WebView
+              style={{ flex: 1 }}
+              originWhitelist={["*"]}
+              source={{ html: mapHtml, baseUrl: "https://localhost/" }}
+              javaScriptEnabled
+              onMessage={(e) => {
+                const pro = results.find((p) => p.id === e.nativeEvent.data);
+                if (pro) setSelected(pro);
+              }}
+            />
+          ) : (
+            <FlatList
+              data={results}
+              keyExtractor={(item) => item.id}
+              ListEmptyComponent={<Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>No pros found</Text>}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  onPress={() => setSelected(item)}
+                  style={{ marginVertical: 8, marginHorizontal: 16, padding: 16, borderRadius: 12, backgroundColor: card }}
+                >
+                  <Text style={{ fontSize: 18, fontWeight: "bold", color: text }}>{item.name}</Text>
+                  <Text style={{ color: subtext }}>
+                    {item.trade} · {ratingText(item.rating)}
+                  </Text>
+                  <Text style={{ color: text, marginTop: 6 }}>
+                    {item.km.toFixed(1)} km away · about {item.mins} min
+                  </Text>
+                </TouchableOpacity>
+              )}
+            />
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+export default function App() {
+  const { bg, subtext } = useTheme();
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+  const [profile, setProfile] = useState<Profile | null>(null);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setReady(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!session) {
+      setProfile(null);
+      return;
+    }
+    (async () => {
+      const { data } = await supabase
+        .from("profiles")
+        .select("full_name, role")
+        .eq("id", session.user.id)
+        .single();
+      setProfile(data ?? { full_name: null, role: "customer" });
+    })();
+  }, [session?.user.id]);
+
+  if (!ready || (session && !profile)) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: bg }}>
+        <Text style={{ color: subtext }}>Loading...</Text>
+      </View>
+    );
+  }
+
+  if (!session || !profile) return <AuthScreen />;
+
+  const name = profile.full_name || "there";
+  return profile.role === "pro" ? (
+    <ProHome name={name} userId={session.user.id} />
+  ) : (
+    <CustomerHome name={name} />
+  );
+}
