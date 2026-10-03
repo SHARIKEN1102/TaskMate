@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@supabase/supabase-js";
 import * as Location from "expo-location";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, ScrollView, Text, TextInput, TouchableOpacity, View, useColorScheme } from "react-native";
 import { WebView } from "react-native-webview";
 
@@ -29,12 +29,21 @@ type Req = {
   status: string;
   created_at: string;
 };
+type ProInfo = { name: string; trade: string };
 type MyReq = {
   id: string;
   message: string | null;
   status: string;
   created_at: string;
-  pros: { name: string; trade: string } | { name: string; trade: string }[] | null;
+  pros: ProInfo | ProInfo[] | null;
+};
+type TrackRow = {
+  status: string;
+  customer_lat: number | null;
+  customer_lng: number | null;
+  pro_lat: number | null;
+  pro_lng: number | null;
+  pros: ProInfo | ProInfo[] | null;
 };
 
 const CATEGORIES = [
@@ -53,6 +62,21 @@ const CATEGORIES = [
 
 function ratingText(r: number | null) {
   return r ? `⭐ ${r}` : "New";
+}
+
+function statusInfo(status: string) {
+  switch (status) {
+    case "accepted":
+      return { label: "Accepted ✅", color: "#30d158" };
+    case "declined":
+      return { label: "Declined", color: "#ff453a" };
+    case "on_the_way":
+      return { label: "On the way 🚗", color: "#0a7cff" };
+    case "arrived":
+      return { label: "Arrived 📍", color: "#30d158" };
+    default:
+      return { label: "Waiting for reply", color: "#ff9f0a" };
+  }
 }
 
 function useTheme() {
@@ -102,6 +126,52 @@ function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
       '<button data-id="' + p.id + '" onclick="openPro(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View profile</button>'
     );
   });
+</script>
+</body>
+</html>`;
+}
+
+function buildTrackHtml(
+  cust: { lat: number; lng: number } | null,
+  pro: { lat: number; lng: number } | null
+) {
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<style>html, body, #map { height: 100%; margin: 0; }</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+  var cust = ${JSON.stringify(cust)};
+  var pro = ${JSON.stringify(pro)};
+  var start = cust || pro || { lat: -15.4167, lng: 28.2833 };
+  var map = L.map('map').setView([start.lat, start.lng], 14);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  if (cust) {
+    L.circleMarker([cust.lat, cust.lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#0a7cff', fillOpacity: 1 })
+      .addTo(map).bindPopup('You');
+  }
+  var proMarker = null;
+  function updatePro(lat, lng) {
+    if (!proMarker) {
+      proMarker = L.marker([lat, lng]).addTo(map).bindPopup('Your pro');
+    } else {
+      proMarker.setLatLng([lat, lng]);
+    }
+    if (cust) {
+      map.fitBounds([[lat, lng], [cust.lat, cust.lng]], { padding: [50, 50], maxZoom: 17 });
+    } else {
+      map.setView([lat, lng], 15);
+    }
+  }
+  if (pro) updatePro(pro.lat, pro.lng);
 </script>
 </body>
 </html>`;
@@ -263,6 +333,37 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     })();
   }, [userId]);
 
+  // While a trip is active, share this phone's location every few seconds
+  const activeId = requests.find((r) => r.status === "on_the_way")?.id;
+  useEffect(() => {
+    if (!activeId) return;
+    let cancelled = false;
+    let sub: Location.LocationSubscription | null = null;
+    (async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted" || cancelled) return;
+      const watcher = await Location.watchPositionAsync(
+        { accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 10 },
+        async (pos) => {
+          await supabase
+            .from("requests")
+            .update({
+              pro_lat: pos.coords.latitude,
+              pro_lng: pos.coords.longitude,
+              pro_updated_at: new Date().toISOString(),
+            })
+            .eq("id", activeId);
+        }
+      );
+      if (cancelled) watcher.remove();
+      else sub = watcher;
+    })();
+    return () => {
+      cancelled = true;
+      if (sub) sub.remove();
+    };
+  }, [activeId]);
+
   async function createListing() {
     setSaving(true);
     const { status } = await Location.requestForegroundPermissionsAsync();
@@ -285,7 +386,11 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     setListing({ ...data, rating: null });
   }
 
-  async function answer(id: string, status: "accepted" | "declined") {
+  async function answer(id: string, status: "accepted" | "declined" | "on_the_way" | "arrived") {
+    if (status === "on_the_way" && activeId && activeId !== id) {
+      Alert.alert("Finish your current trip first", "Tap 'I've arrived' on your active job before starting another.");
+      return;
+    }
     const { error } = await supabase.from("requests").update({ status }).eq("id", id);
     if (error) {
       Alert.alert("Could not update request", error.message);
@@ -385,7 +490,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
               </Text>
             </View>
             <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>Requests</Text>
-            <Text style={{ color: subtext }}>Pull down to refresh</Text>
+            <Text style={{ color: subtext }}>Pull down to refresh. Keep this app open while you are on the way.</Text>
           </View>
         }
         ListEmptyComponent={
@@ -396,16 +501,16 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
             item.customer_lat != null && item.customer_lng != null
               ? distanceKm(listing.lat, listing.lng, item.customer_lat, item.customer_lng).toFixed(1)
               : null;
-          const statusColor = item.status === "accepted" ? "#30d158" : item.status === "declined" ? "#ff453a" : "#ff9f0a";
+          const info = statusInfo(item.status);
           return (
             <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
               <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
                 <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.customer_name || "Customer"}</Text>
-                <Text style={{ color: statusColor, fontWeight: "bold" }}>{item.status}</Text>
+                <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
               </View>
               <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
               <Text style={{ color: subtext, marginTop: 8 }}>
-                {km ? `${km} km from you · ` : ""}
+                {km ? `${km} km from your listing · ` : ""}
                 {new Date(item.created_at).toLocaleString()}
               </Text>
 
@@ -425,6 +530,27 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                   </TouchableOpacity>
                 </View>
               )}
+
+              {item.status === "accepted" && (
+                <TouchableOpacity
+                  onPress={() => answer(item.id, "on_the_way")}
+                  style={{ backgroundColor: "#0a7cff", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
+                >
+                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>I'm on my way</Text>
+                </TouchableOpacity>
+              )}
+
+              {item.status === "on_the_way" && (
+                <View style={{ marginTop: 12 }}>
+                  <Text style={{ color: subtext, marginBottom: 8 }}>Sharing your live location with this customer</Text>
+                  <TouchableOpacity
+                    onPress={() => answer(item.id, "arrived")}
+                    style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center" }}
+                  >
+                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>I've arrived</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
           );
         }}
@@ -433,7 +559,98 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   );
 }
 
-function MyRequests() {
+function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => void }) {
+  const { bg, text, subtext, card } = useTheme();
+  const webRef = useRef<WebView>(null);
+  const [row, setRow] = useState<TrackRow | null>(null);
+  const [error, setError] = useState("");
+  const [html, setHtml] = useState("");
+
+  async function load() {
+    const { data, error: err } = await supabase
+      .from("requests")
+      .select("status, customer_lat, customer_lng, pro_lat, pro_lng, pros(name, trade)")
+      .eq("id", requestId)
+      .single();
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    setError("");
+    setRow(data as unknown as TrackRow);
+  }
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [requestId]);
+
+  useEffect(() => {
+    if (!row) return;
+    if (!html) {
+      setHtml(
+        buildTrackHtml(
+          row.customer_lat != null && row.customer_lng != null ? { lat: row.customer_lat, lng: row.customer_lng } : null,
+          row.pro_lat != null && row.pro_lng != null ? { lat: row.pro_lat, lng: row.pro_lng } : null
+        )
+      );
+    } else if (row.pro_lat != null && row.pro_lng != null) {
+      webRef.current?.injectJavaScript(`updatePro(${row.pro_lat}, ${row.pro_lng}); true;`);
+    }
+  }, [row]);
+
+  const pro = row ? (Array.isArray(row.pros) ? row.pros[0] : row.pros) : null;
+
+  let line = "Loading...";
+  if (row) {
+    if (row.status === "arrived") {
+      line = "Your pro has arrived 📍";
+    } else if (row.status === "on_the_way") {
+      if (row.pro_lat != null && row.pro_lng != null && row.customer_lat != null && row.customer_lng != null) {
+        const km = distanceKm(row.pro_lat, row.pro_lng, row.customer_lat, row.customer_lng);
+        const mins = Math.max(1, Math.round((km / 30) * 60));
+        line = `${km.toFixed(1)} km away · about ${mins} min`;
+      } else {
+        line = "Waiting for the pro's location...";
+      }
+    } else if (row.status === "accepted") {
+      line = "Accepted. Waiting for the pro to start the trip.";
+    } else {
+      line = statusInfo(row.status).label;
+    }
+  }
+
+  return (
+    <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      <TouchableOpacity onPress={onBack} style={{ marginHorizontal: 16 }}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+
+      <View style={{ backgroundColor: card, margin: 16, padding: 16, borderRadius: 12 }}>
+        <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>{pro?.name ?? "Your pro"}</Text>
+        {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
+        <Text style={{ color: text, marginTop: 8 }}>{line}</Text>
+      </View>
+
+      {error ? (
+        <Text style={{ color: "#ff453a", textAlign: "center", marginHorizontal: 16 }}>Could not load: {error}</Text>
+      ) : html ? (
+        <WebView
+          ref={webRef}
+          style={{ flex: 1 }}
+          originWhitelist={["*"]}
+          source={{ html, baseUrl: "https://localhost/" }}
+          javaScriptEnabled
+        />
+      ) : (
+        <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>Loading map...</Text>
+      )}
+    </View>
+  );
+}
+
+function MyRequests({ onTrack }: { onTrack: (id: string) => void }) {
   const { text, subtext, card } = useTheme();
   const [items, setItems] = useState<MyReq[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -485,22 +702,26 @@ function MyRequests() {
       }
       renderItem={({ item }) => {
         const pro = Array.isArray(item.pros) ? item.pros[0] : item.pros;
-        const statusColor = item.status === "accepted" ? "#30d158" : item.status === "declined" ? "#ff453a" : "#ff9f0a";
-        const statusLabel =
-          item.status === "accepted"
-            ? "Accepted ✅"
-            : item.status === "declined"
-            ? "Declined"
-            : "Waiting for reply";
+        const info = statusInfo(item.status);
+        const canTrack = item.status === "on_the_way" || item.status === "arrived";
         return (
           <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
               <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{pro?.name ?? "Pro"}</Text>
-              <Text style={{ color: statusColor, fontWeight: "bold" }}>{statusLabel}</Text>
+              <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
             </View>
             {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
             <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
             <Text style={{ color: subtext, marginTop: 8 }}>{new Date(item.created_at).toLocaleString()}</Text>
+
+            {canTrack && (
+              <TouchableOpacity
+                onPress={() => onTrack(item.id)}
+                style={{ backgroundColor: "#0a7cff", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
+              >
+                <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Track on map</Text>
+              </TouchableOpacity>
+            )}
           </View>
         );
       }}
@@ -512,6 +733,7 @@ function CustomerHome({ name }: { name: string }) {
   const { bg, text, subtext, card } = useTheme();
 
   const [tab, setTab] = useState<"find" | "requests">("find");
+  const [tracking, setTracking] = useState<string | null>(null);
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Pro | null>(null);
@@ -583,6 +805,10 @@ function CustomerHome({ name }: { name: string }) {
     setMessage("");
     setSelected(null);
     setTab("requests");
+  }
+
+  if (tracking) {
+    return <TrackScreen requestId={tracking} onBack={() => setTracking(null)} />;
   }
 
   if (selected) {
@@ -682,7 +908,7 @@ function CustomerHome({ name }: { name: string }) {
       </View>
 
       {tab === "requests" ? (
-        <MyRequests />
+        <MyRequests onTrack={setTracking} />
       ) : (
         <>
           <TextInput
