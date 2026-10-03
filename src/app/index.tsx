@@ -17,7 +17,15 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   },
 });
 
-type DbPro = { id: string; name: string; trade: string; rating: number | null; lat: number; lng: number };
+type DbPro = {
+  id: string;
+  name: string;
+  trade: string;
+  rating: number | null;
+  review_count: number;
+  lat: number;
+  lng: number;
+};
 type Pro = DbPro & { km: number; mins: number };
 type Profile = { full_name: string | null; role: string };
 type Req = {
@@ -32,10 +40,12 @@ type Req = {
 type ProInfo = { name: string; trade: string };
 type MyReq = {
   id: string;
+  pro_id: string;
   message: string | null;
   status: string;
   created_at: string;
   pros: ProInfo | ProInfo[] | null;
+  reviews: { id: string }[] | { id: string } | null;
 };
 type TrackRow = {
   status: string;
@@ -45,6 +55,14 @@ type TrackRow = {
   pro_lng: number | null;
   pros: ProInfo | ProInfo[] | null;
 };
+type ReviewRow = {
+  id: string;
+  rating: number;
+  comment: string | null;
+  customer_name: string | null;
+  created_at: string;
+};
+type ReviewTarget = { requestId: string; proId: string; proName: string };
 
 const CATEGORIES = [
   "All",
@@ -60,8 +78,9 @@ const CATEGORIES = [
   "Woodworker",
 ];
 
-function ratingText(r: number | null) {
-  return r ? `⭐ ${r}` : "New";
+function ratingText(r: number | null, count?: number) {
+  if (!r) return "New";
+  return count ? `⭐ ${r} (${count})` : `⭐ ${r}`;
 }
 
 function statusInfo(status: string) {
@@ -326,7 +345,11 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     (async () => {
       const { data } = await supabase.from("pros").select("*").eq("user_id", userId).maybeSingle();
       if (data) {
-        setListing({ ...data, rating: data.rating == null ? null : Number(data.rating) });
+        setListing({
+          ...data,
+          rating: data.rating == null ? null : Number(data.rating),
+          review_count: data.review_count ?? 0,
+        });
         await loadRequests(data.id);
       }
       setLoading(false);
@@ -383,7 +406,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
       Alert.alert("Could not create listing", error.message);
       return;
     }
-    setListing({ ...data, rating: null });
+    setListing({ ...data, rating: null, review_count: data.review_count ?? 0 });
   }
 
   async function answer(id: string, status: "accepted" | "declined" | "on_the_way" | "arrived") {
@@ -486,7 +509,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
             <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
               <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>{listing.name}</Text>
               <Text style={{ color: subtext }}>
-                {listing.trade} · {ratingText(listing.rating)}
+                {listing.trade} · {ratingText(listing.rating, listing.review_count)}
               </Text>
             </View>
             <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>Requests</Text>
@@ -650,7 +673,105 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
   );
 }
 
-function MyRequests({ onTrack }: { onTrack: (id: string) => void }) {
+function ReviewScreen({
+  target,
+  customerName,
+  onBack,
+}: {
+  target: ReviewTarget;
+  customerName: string;
+  onBack: () => void;
+}) {
+  const { bg, text, subtext, card } = useTheme();
+  const [stars, setStars] = useState(0);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (stars === 0) {
+      Alert.alert("Choose a rating", "Tap a star from 1 to 5.");
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase.from("reviews").insert({
+      request_id: target.requestId,
+      pro_id: target.proId,
+      customer_name: customerName,
+      rating: stars,
+      comment: comment.trim() || null,
+    });
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not save review", error.message);
+      return;
+    }
+    Alert.alert("Thank you!", "Your review has been saved.");
+    onBack();
+  }
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: bg }}
+      contentContainerStyle={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 40 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <TouchableOpacity onPress={onBack}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+
+      <Text style={{ fontSize: 26, fontWeight: "bold", color: text, marginTop: 24 }}>Rate {target.proName}</Text>
+      <Text style={{ color: subtext, marginTop: 4 }}>How was the job?</Text>
+
+      <View style={{ flexDirection: "row", marginTop: 20, marginBottom: 20 }}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <TouchableOpacity key={n} onPress={() => setStars(n)} style={{ marginRight: 8 }}>
+            <Text style={{ fontSize: 40, color: n <= stars ? "#ffcc00" : subtext }}>{n <= stars ? "★" : "☆"}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      <TextInput
+        value={comment}
+        onChangeText={setComment}
+        placeholder="Write a short review (optional)"
+        placeholderTextColor={subtext}
+        multiline
+        style={{
+          backgroundColor: card,
+          color: text,
+          padding: 12,
+          borderRadius: 12,
+          minHeight: 100,
+          textAlignVertical: "top",
+        }}
+      />
+
+      <TouchableOpacity
+        onPress={submit}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 16,
+          borderRadius: 12,
+          marginTop: 24,
+          alignItems: "center",
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+          {busy ? "Saving..." : "Submit review"}
+        </Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
+function MyRequests({
+  onTrack,
+  onReview,
+}: {
+  onTrack: (id: string) => void;
+  onReview: (t: ReviewTarget) => void;
+}) {
   const { text, subtext, card } = useTheme();
   const [items, setItems] = useState<MyReq[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -660,7 +781,7 @@ function MyRequests({ onTrack }: { onTrack: (id: string) => void }) {
     if (showSpinner) setRefreshing(true);
     const { data, error: err } = await supabase
       .from("requests")
-      .select("id, message, status, created_at, pros(name, trade)")
+      .select("id, pro_id, message, status, created_at, pros(name, trade), reviews(id)")
       .order("created_at", { ascending: false });
     if (err) {
       setError(err.message);
@@ -704,6 +825,7 @@ function MyRequests({ onTrack }: { onTrack: (id: string) => void }) {
         const pro = Array.isArray(item.pros) ? item.pros[0] : item.pros;
         const info = statusInfo(item.status);
         const canTrack = item.status === "on_the_way" || item.status === "arrived";
+        const reviewed = Array.isArray(item.reviews) ? item.reviews.length > 0 : !!item.reviews;
         return (
           <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
@@ -722,6 +844,19 @@ function MyRequests({ onTrack }: { onTrack: (id: string) => void }) {
                 <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Track on map</Text>
               </TouchableOpacity>
             )}
+
+            {item.status === "arrived" && !reviewed && (
+              <TouchableOpacity
+                onPress={() => onReview({ requestId: item.id, proId: item.pro_id, proName: pro?.name ?? "this pro" })}
+                style={{ backgroundColor: "#ffcc00", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+              >
+                <Text style={{ color: "#000000", fontWeight: "bold" }}>⭐ Rate this pro</Text>
+              </TouchableOpacity>
+            )}
+
+            {item.status === "arrived" && reviewed && (
+              <Text style={{ color: subtext, marginTop: 10 }}>Thanks for your review ⭐</Text>
+            )}
           </View>
         );
       }}
@@ -734,9 +869,11 @@ function CustomerHome({ name }: { name: string }) {
 
   const [tab, setTab] = useState<"find" | "requests">("find");
   const [tracking, setTracking] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Pro | null>(null);
+  const [reviews, setReviews] = useState<ReviewRow[]>([]);
   const [view, setView] = useState<"list" | "map">("list");
   const [me, setMe] = useState<{ lat: number; lng: number } | null>(null);
   const [status, setStatus] = useState("Finding your location...");
@@ -763,10 +900,32 @@ function CustomerHome({ name }: { name: string }) {
       if (error) {
         setDbError(error.message);
       } else {
-        setDbPros((data ?? []).map((p: any) => ({ ...p, rating: p.rating == null ? null : Number(p.rating) })));
+        setDbPros(
+          (data ?? []).map((p: any) => ({
+            ...p,
+            rating: p.rating == null ? null : Number(p.rating),
+            review_count: p.review_count ?? 0,
+          }))
+        );
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!selected) {
+      setReviews([]);
+      return;
+    }
+    (async () => {
+      const { data } = await supabase
+        .from("reviews")
+        .select("id, rating, comment, customer_name, created_at")
+        .eq("pro_id", selected.id)
+        .order("created_at", { ascending: false })
+        .limit(10);
+      setReviews((data ?? []) as ReviewRow[]);
+    })();
+  }, [selected?.id]);
 
   const pros: Pro[] =
     me && dbPros
@@ -811,6 +970,10 @@ function CustomerHome({ name }: { name: string }) {
     return <TrackScreen requestId={tracking} onBack={() => setTracking(null)} />;
   }
 
+  if (reviewing) {
+    return <ReviewScreen target={reviewing} customerName={name} onBack={() => setReviewing(null)} />;
+  }
+
   if (selected) {
     return (
       <ScrollView
@@ -829,7 +992,7 @@ function CustomerHome({ name }: { name: string }) {
 
         <Text style={{ fontSize: 28, fontWeight: "bold", color: text, marginTop: 24 }}>{selected.name}</Text>
         <Text style={{ color: subtext, fontSize: 16 }}>
-          {selected.trade} · {ratingText(selected.rating)}
+          {selected.trade} · {ratingText(selected.rating, selected.review_count)}
         </Text>
 
         <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 20 }}>
@@ -869,6 +1032,24 @@ function CustomerHome({ name }: { name: string }) {
             {sending ? "Sending..." : `Request ${selected.trade}`}
           </Text>
         </TouchableOpacity>
+
+        <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 32, marginBottom: 8 }}>Reviews</Text>
+        {reviews.length === 0 ? (
+          <Text style={{ color: subtext }}>No reviews yet</Text>
+        ) : (
+          reviews.map((r) => (
+            <View key={r.id} style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginBottom: 10 }}>
+              <Text style={{ color: "#ffcc00", fontSize: 16 }}>
+                {"★".repeat(r.rating)}
+                {"☆".repeat(5 - r.rating)}
+              </Text>
+              {r.comment ? <Text style={{ color: text, marginTop: 6 }}>{r.comment}</Text> : null}
+              <Text style={{ color: subtext, marginTop: 6 }}>
+                {r.customer_name || "Customer"} · {new Date(r.created_at).toLocaleDateString()}
+              </Text>
+            </View>
+          ))
+        )}
       </ScrollView>
     );
   }
@@ -908,7 +1089,7 @@ function CustomerHome({ name }: { name: string }) {
       </View>
 
       {tab === "requests" ? (
-        <MyRequests onTrack={setTracking} />
+        <MyRequests onTrack={setTracking} onReview={setReviewing} />
       ) : (
         <>
           <TextInput
@@ -989,7 +1170,7 @@ function CustomerHome({ name }: { name: string }) {
                 >
                   <Text style={{ fontSize: 18, fontWeight: "bold", color: text }}>{item.name}</Text>
                   <Text style={{ color: subtext }}>
-                    {item.trade} · {ratingText(item.rating)}
+                    {item.trade} · {ratingText(item.rating, item.review_count)}
                   </Text>
                   <Text style={{ color: text, marginTop: 6 }}>
                     {item.km.toFixed(1)} km away · about {item.mins} min
