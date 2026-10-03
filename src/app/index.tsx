@@ -1,9 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@supabase/supabase-js";
+import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, FlatList, ScrollView, Text, TextInput, TouchableOpacity, View, useColorScheme } from "react-native";
+import { Alert, FlatList, Image, ScrollView, Text, TextInput, TouchableOpacity, View, useColorScheme } from "react-native";
 import { WebView } from "react-native-webview";
 
 const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
@@ -22,22 +23,25 @@ type DbPro = {
   name: string;
   trade: string;
   rating: number | null;
+  job_rating: number | null;
   review_count: number;
   lat: number;
   lng: number;
+  avatar_url: string | null;
 };
 type Pro = DbPro & { km: number; mins: number };
-type Profile = { full_name: string | null; role: string };
+type Profile = { full_name: string | null; role: string; avatar_url: string | null };
 type Req = {
   id: string;
   message: string | null;
   customer_name: string | null;
+  customer_avatar_url: string | null;
   customer_lat: number | null;
   customer_lng: number | null;
   status: string;
   created_at: string;
 };
-type ProInfo = { name: string; trade: string };
+type ProInfo = { name: string; trade: string; avatar_url?: string | null };
 type MyReq = {
   id: string;
   pro_id: string;
@@ -58,10 +62,12 @@ type TrackRow = {
 type ReviewRow = {
   id: string;
   rating: number;
+  job_rating: number | null;
   comment: string | null;
   customer_name: string | null;
   created_at: string;
 };
+type PortfolioItem = { id: string; image_url: string; caption: string | null };
 type ReviewTarget = { requestId: string; proId: string; proName: string };
 
 const CATEGORIES = [
@@ -77,6 +83,16 @@ const CATEGORIES = [
   "Metal fabricator",
   "Woodworker",
 ];
+
+function mapPro(p: any): DbPro {
+  return {
+    ...p,
+    rating: p.rating == null ? null : Number(p.rating),
+    job_rating: p.job_rating == null ? null : Number(p.job_rating),
+    review_count: p.review_count ?? 0,
+    avatar_url: p.avatar_url ?? null,
+  };
+}
 
 function ratingText(r: number | null, count?: number) {
   if (!r) return "New";
@@ -115,6 +131,57 @@ function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number) {
     Math.sin(toRad(lat2 - lat1) / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(toRad(lng2 - lng1) / 2) ** 2;
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+async function pickImage(square: boolean) {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images"],
+    allowsEditing: true,
+    aspect: square ? [1, 1] : [4, 3],
+    quality: 0.6,
+  });
+  if (result.canceled) return null;
+  return result.assets[0].uri;
+}
+
+async function uploadImage(bucket: string, path: string, uri: string) {
+  const res = await fetch(uri);
+  const buf = await res.arrayBuffer();
+  const { error } = await supabase.storage.from(bucket).upload(path, buf, {
+    contentType: "image/jpeg",
+    upsert: true,
+  });
+  if (error) throw error;
+  const { data } = supabase.storage.from(bucket).getPublicUrl(path);
+  return `${data.publicUrl}?t=${Date.now()}`;
+}
+
+function Avatar({ url, name, size = 48 }: { url?: string | null; name?: string | null; size?: number }) {
+  const { card } = useTheme();
+  if (url) {
+    return (
+      <Image
+        source={{ uri: url }}
+        style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: card }}
+      />
+    );
+  }
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: "#0a7cff",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Text style={{ color: "#ffffff", fontWeight: "bold", fontSize: size * 0.4 }}>
+        {(name || "?").trim().charAt(0).toUpperCase()}
+      </Text>
+    </View>
+  );
 }
 
 function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
@@ -328,6 +395,9 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [saving, setSaving] = useState(false);
   const [requests, setRequests] = useState<Req[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
+  const [caption, setCaption] = useState("");
+  const [uploading, setUploading] = useState(false);
 
   async function loadRequests(proId: string) {
     setRefreshing(true);
@@ -341,16 +411,21 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     setRefreshing(false);
   }
 
+  async function loadPortfolio(proId: string) {
+    const { data } = await supabase
+      .from("portfolio")
+      .select("id, image_url, caption")
+      .eq("pro_id", proId)
+      .order("created_at", { ascending: false });
+    setPortfolio((data ?? []) as PortfolioItem[]);
+  }
+
   useEffect(() => {
     (async () => {
       const { data } = await supabase.from("pros").select("*").eq("user_id", userId).maybeSingle();
       if (data) {
-        setListing({
-          ...data,
-          rating: data.rating == null ? null : Number(data.rating),
-          review_count: data.review_count ?? 0,
-        });
-        await loadRequests(data.id);
+        setListing(mapPro(data));
+        await Promise.all([loadRequests(data.id), loadPortfolio(data.id)]);
       }
       setLoading(false);
     })();
@@ -406,7 +481,56 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
       Alert.alert("Could not create listing", error.message);
       return;
     }
-    setListing({ ...data, rating: null, review_count: data.review_count ?? 0 });
+    setListing(mapPro(data));
+  }
+
+  async function changeAvatar() {
+    if (!listing) return;
+    try {
+      const uri = await pickImage(true);
+      if (!uri) return;
+      const url = await uploadImage("avatars", `${userId}/avatar.jpg`, uri);
+      const { error } = await supabase.from("pros").update({ avatar_url: url }).eq("id", listing.id);
+      if (error) throw error;
+      setListing({ ...listing, avatar_url: url });
+    } catch (e: any) {
+      Alert.alert("Could not update photo", e.message ?? "Something went wrong");
+    }
+  }
+
+  async function addJobPhoto() {
+    if (!listing) return;
+    try {
+      const uri = await pickImage(false);
+      if (!uri) return;
+      setUploading(true);
+      const url = await uploadImage("portfolio", `${userId}/${Date.now()}.jpg`, uri);
+      const { error } = await supabase
+        .from("portfolio")
+        .insert({ pro_id: listing.id, image_url: url, caption: caption.trim() || null });
+      if (error) throw error;
+      setCaption("");
+      await loadPortfolio(listing.id);
+    } catch (e: any) {
+      Alert.alert("Could not add photo", e.message ?? "Something went wrong");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function removeJobPhoto(item: PortfolioItem) {
+    Alert.alert("Remove this photo?", item.caption ?? "", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Remove",
+        style: "destructive",
+        onPress: async () => {
+          const { error } = await supabase.from("portfolio").delete().eq("id", item.id);
+          if (error) Alert.alert("Could not remove", error.message);
+          else setPortfolio((prev) => prev.filter((p) => p.id !== item.id));
+        },
+      },
+    ]);
   }
 
   async function answer(id: string, status: "accepted" | "declined" | "on_the_way" | "arrived") {
@@ -502,17 +626,82 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
         data={requests}
         keyExtractor={(r) => r.id}
         refreshing={refreshing}
-        onRefresh={() => loadRequests(listing.id)}
+        onRefresh={() => {
+          loadRequests(listing.id);
+          loadPortfolio(listing.id);
+        }}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
         ListHeaderComponent={
           <View style={{ marginBottom: 12 }}>
-            <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
-              <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>{listing.name}</Text>
-              <Text style={{ color: subtext }}>
-                {listing.trade} · {ratingText(listing.rating, listing.review_count)}
-              </Text>
+            <View
+              style={{
+                backgroundColor: card,
+                padding: 16,
+                borderRadius: 12,
+                marginTop: 12,
+                flexDirection: "row",
+                alignItems: "center",
+              }}
+            >
+              <TouchableOpacity onPress={changeAvatar}>
+                <Avatar url={listing.avatar_url} name={listing.name} size={64} />
+              </TouchableOpacity>
+              <View style={{ marginLeft: 14, flex: 1 }}>
+                <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>{listing.name}</Text>
+                <Text style={{ color: subtext }}>
+                  {listing.trade} · {ratingText(listing.rating, listing.review_count)}
+                </Text>
+                {listing.job_rating ? (
+                  <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text>
+                ) : null}
+                <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
+              </View>
             </View>
-            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>Requests</Text>
+
+            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>My work</Text>
+            <Text style={{ color: subtext, marginBottom: 10 }}>
+              Show customers jobs you have finished. Press and hold a photo to remove it.
+            </Text>
+            <TextInput
+              value={caption}
+              onChangeText={setCaption}
+              placeholder="Caption (optional), e.g. Fixed a kitchen sink"
+              placeholderTextColor={subtext}
+              style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12 }}
+            />
+            <TouchableOpacity
+              onPress={addJobPhoto}
+              disabled={uploading}
+              style={{
+                backgroundColor: uploading ? "#6aa9f5" : "#0a7cff",
+                padding: 12,
+                borderRadius: 10,
+                alignItems: "center",
+                marginTop: 10,
+              }}
+            >
+              <Text style={{ color: "#ffffff", fontWeight: "bold" }}>
+                {uploading ? "Uploading..." : "+ Add a job photo"}
+              </Text>
+            </TouchableOpacity>
+
+            {portfolio.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+                {portfolio.map((p) => (
+                  <TouchableOpacity key={p.id} onLongPress={() => removeJobPhoto(p)} style={{ marginRight: 10, width: 160 }}>
+                    <Image source={{ uri: p.image_url }} style={{ width: 160, height: 120, borderRadius: 10, backgroundColor: card }} />
+                    {p.caption ? (
+                      <Text style={{ color: subtext, marginTop: 4 }} numberOfLines={2}>
+                        {p.caption}
+                      </Text>
+                    ) : null}
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+
+            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24 }}>Requests</Text>
             <Text style={{ color: subtext }}>Pull down to refresh. Keep this app open while you are on the way.</Text>
           </View>
         }
@@ -527,8 +716,11 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
           const info = statusInfo(item.status);
           return (
             <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.customer_name || "Customer"}</Text>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <Avatar url={item.customer_avatar_url} name={item.customer_name} size={40} />
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 16, marginLeft: 10, flex: 1 }}>
+                  {item.customer_name || "Customer"}
+                </Text>
                 <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
               </View>
               <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
@@ -592,7 +784,7 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
   async function load() {
     const { data, error: err } = await supabase
       .from("requests")
-      .select("status, customer_lat, customer_lng, pro_lat, pro_lng, pros(name, trade)")
+      .select("status, customer_lat, customer_lng, pro_lat, pro_lng, pros(name, trade, avatar_url)")
       .eq("id", requestId)
       .single();
     if (err) {
@@ -650,10 +842,13 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
         <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
       </TouchableOpacity>
 
-      <View style={{ backgroundColor: card, margin: 16, padding: 16, borderRadius: 12 }}>
-        <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>{pro?.name ?? "Your pro"}</Text>
-        {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
-        <Text style={{ color: text, marginTop: 8 }}>{line}</Text>
+      <View style={{ backgroundColor: card, margin: 16, padding: 16, borderRadius: 12, flexDirection: "row", alignItems: "center" }}>
+        <Avatar url={pro?.avatar_url} name={pro?.name} size={52} />
+        <View style={{ marginLeft: 12, flex: 1 }}>
+          <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>{pro?.name ?? "Your pro"}</Text>
+          {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
+          <Text style={{ color: text, marginTop: 6 }}>{line}</Text>
+        </View>
       </View>
 
       {error ? (
@@ -673,6 +868,23 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
   );
 }
 
+function StarRow({ label, hint, value, onChange }: { label: string; hint: string; value: number; onChange: (n: number) => void }) {
+  const { text, subtext } = useTheme();
+  return (
+    <View style={{ marginTop: 22 }}>
+      <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{label}</Text>
+      <Text style={{ color: subtext, marginTop: 2 }}>{hint}</Text>
+      <View style={{ flexDirection: "row", marginTop: 8 }}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <TouchableOpacity key={n} onPress={() => onChange(n)} style={{ marginRight: 8 }}>
+            <Text style={{ fontSize: 38, color: n <= value ? "#ffcc00" : subtext }}>{n <= value ? "★" : "☆"}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 function ReviewScreen({
   target,
   customerName,
@@ -683,13 +895,14 @@ function ReviewScreen({
   onBack: () => void;
 }) {
   const { bg, text, subtext, card } = useTheme();
-  const [stars, setStars] = useState(0);
+  const [proStars, setProStars] = useState(0);
+  const [jobStars, setJobStars] = useState(0);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit() {
-    if (stars === 0) {
-      Alert.alert("Choose a rating", "Tap a star from 1 to 5.");
+    if (proStars === 0 || jobStars === 0) {
+      Alert.alert("Two ratings needed", "Please rate both the pro and the job.");
       return;
     }
     setBusy(true);
@@ -697,7 +910,8 @@ function ReviewScreen({
       request_id: target.requestId,
       pro_id: target.proId,
       customer_name: customerName,
-      rating: stars,
+      rating: proStars,
+      job_rating: jobStars,
       comment: comment.trim() || null,
     });
     setBusy(false);
@@ -719,16 +933,10 @@ function ReviewScreen({
         <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
       </TouchableOpacity>
 
-      <Text style={{ fontSize: 26, fontWeight: "bold", color: text, marginTop: 24 }}>Rate {target.proName}</Text>
-      <Text style={{ color: subtext, marginTop: 4 }}>How was the job?</Text>
+      <Text style={{ fontSize: 26, fontWeight: "bold", color: text, marginTop: 24 }}>Review {target.proName}</Text>
 
-      <View style={{ flexDirection: "row", marginTop: 20, marginBottom: 20 }}>
-        {[1, 2, 3, 4, 5].map((n) => (
-          <TouchableOpacity key={n} onPress={() => setStars(n)} style={{ marginRight: 8 }}>
-            <Text style={{ fontSize: 40, color: n <= stars ? "#ffcc00" : subtext }}>{n <= stars ? "★" : "☆"}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
+      <StarRow label="Rate the pro" hint="Punctuality, communication and behaviour" value={proStars} onChange={setProStars} />
+      <StarRow label="Rate the job" hint="Quality of the finished work" value={jobStars} onChange={setJobStars} />
 
       <TextInput
         value={comment}
@@ -743,6 +951,7 @@ function ReviewScreen({
           borderRadius: 12,
           minHeight: 100,
           textAlignVertical: "top",
+          marginTop: 24,
         }}
       />
 
@@ -781,7 +990,7 @@ function MyRequests({
     if (showSpinner) setRefreshing(true);
     const { data, error: err } = await supabase
       .from("requests")
-      .select("id, pro_id, message, status, created_at, pros(name, trade), reviews(id)")
+      .select("id, pro_id, message, status, created_at, pros(name, trade, avatar_url), reviews(id)")
       .order("created_at", { ascending: false });
     if (err) {
       setError(err.message);
@@ -828,11 +1037,14 @@ function MyRequests({
         const reviewed = Array.isArray(item.reviews) ? item.reviews.length > 0 : !!item.reviews;
         return (
           <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-              <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{pro?.name ?? "Pro"}</Text>
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <Avatar url={pro?.avatar_url} name={pro?.name} size={44} />
+              <View style={{ marginLeft: 10, flex: 1 }}>
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{pro?.name ?? "Pro"}</Text>
+                {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
+              </View>
               <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
             </View>
-            {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
             <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
             <Text style={{ color: subtext, marginTop: 8 }}>{new Date(item.created_at).toLocaleString()}</Text>
 
@@ -850,7 +1062,7 @@ function MyRequests({
                 onPress={() => onReview({ requestId: item.id, proId: item.pro_id, proName: pro?.name ?? "this pro" })}
                 style={{ backgroundColor: "#ffcc00", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
               >
-                <Text style={{ color: "#000000", fontWeight: "bold" }}>⭐ Rate this pro</Text>
+                <Text style={{ color: "#000000", fontWeight: "bold" }}>⭐ Rate the pro and the job</Text>
               </TouchableOpacity>
             )}
 
@@ -864,7 +1076,17 @@ function MyRequests({
   );
 }
 
-function CustomerHome({ name }: { name: string }) {
+function CustomerHome({
+  name,
+  userId,
+  avatarUrl,
+  onAvatarChange,
+}: {
+  name: string;
+  userId: string;
+  avatarUrl: string | null;
+  onAvatarChange: (url: string) => void;
+}) {
   const { bg, text, subtext, card } = useTheme();
 
   const [tab, setTab] = useState<"find" | "requests">("find");
@@ -874,6 +1096,7 @@ function CustomerHome({ name }: { name: string }) {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Pro | null>(null);
   const [reviews, setReviews] = useState<ReviewRow[]>([]);
+  const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
   const [view, setView] = useState<"list" | "map">("list");
   const [me, setMe] = useState<{ lat: number; lng: number } | null>(null);
   const [status, setStatus] = useState("Finding your location...");
@@ -900,13 +1123,7 @@ function CustomerHome({ name }: { name: string }) {
       if (error) {
         setDbError(error.message);
       } else {
-        setDbPros(
-          (data ?? []).map((p: any) => ({
-            ...p,
-            rating: p.rating == null ? null : Number(p.rating),
-            review_count: p.review_count ?? 0,
-          }))
-        );
+        setDbPros((data ?? []).map(mapPro));
       }
     })();
   }, []);
@@ -914,16 +1131,25 @@ function CustomerHome({ name }: { name: string }) {
   useEffect(() => {
     if (!selected) {
       setReviews([]);
+      setPortfolio([]);
       return;
     }
     (async () => {
-      const { data } = await supabase
-        .from("reviews")
-        .select("id, rating, comment, customer_name, created_at")
-        .eq("pro_id", selected.id)
-        .order("created_at", { ascending: false })
-        .limit(10);
-      setReviews((data ?? []) as ReviewRow[]);
+      const [rev, port] = await Promise.all([
+        supabase
+          .from("reviews")
+          .select("id, rating, job_rating, comment, customer_name, created_at")
+          .eq("pro_id", selected.id)
+          .order("created_at", { ascending: false })
+          .limit(10),
+        supabase
+          .from("portfolio")
+          .select("id, image_url, caption")
+          .eq("pro_id", selected.id)
+          .order("created_at", { ascending: false }),
+      ]);
+      setReviews((rev.data ?? []) as ReviewRow[]);
+      setPortfolio((port.data ?? []) as PortfolioItem[]);
     })();
   }, [selected?.id]);
 
@@ -945,6 +1171,19 @@ function CustomerHome({ name }: { name: string }) {
 
   const mapHtml = useMemo(() => (me ? buildMapHtml(me, results) : ""), [me, dbPros, category, search]);
 
+  async function changeAvatar() {
+    try {
+      const uri = await pickImage(true);
+      if (!uri) return;
+      const url = await uploadImage("avatars", `${userId}/avatar.jpg`, uri);
+      const { error } = await supabase.from("profiles").update({ avatar_url: url }).eq("id", userId);
+      if (error) throw error;
+      onAvatarChange(url);
+    } catch (e: any) {
+      Alert.alert("Could not update photo", e.message ?? "Something went wrong");
+    }
+  }
+
   async function sendRequest() {
     if (!selected) return;
     setSending(true);
@@ -952,6 +1191,7 @@ function CustomerHome({ name }: { name: string }) {
       pro_id: selected.id,
       message: message.trim() || null,
       customer_name: name,
+      customer_avatar_url: avatarUrl,
       customer_lat: me?.lat ?? null,
       customer_lng: me?.lng ?? null,
     });
@@ -990,10 +1230,16 @@ function CustomerHome({ name }: { name: string }) {
           <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
         </TouchableOpacity>
 
-        <Text style={{ fontSize: 28, fontWeight: "bold", color: text, marginTop: 24 }}>{selected.name}</Text>
-        <Text style={{ color: subtext, fontSize: 16 }}>
-          {selected.trade} · {ratingText(selected.rating, selected.review_count)}
-        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 24 }}>
+          <Avatar url={selected.avatar_url} name={selected.name} size={80} />
+          <View style={{ marginLeft: 14, flex: 1 }}>
+            <Text style={{ fontSize: 26, fontWeight: "bold", color: text }}>{selected.name}</Text>
+            <Text style={{ color: subtext, fontSize: 16 }}>
+              {selected.trade} · {ratingText(selected.rating, selected.review_count)}
+            </Text>
+            {selected.job_rating ? <Text style={{ color: subtext }}>🔧 Job quality {selected.job_rating}</Text> : null}
+          </View>
+        </View>
 
         <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 20 }}>
           <Text style={{ color: text }}>{selected.km.toFixed(1)} km away</Text>
@@ -1033,6 +1279,24 @@ function CustomerHome({ name }: { name: string }) {
           </Text>
         </TouchableOpacity>
 
+        <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 32, marginBottom: 8 }}>Past work</Text>
+        {portfolio.length === 0 ? (
+          <Text style={{ color: subtext }}>No job photos yet</Text>
+        ) : (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {portfolio.map((p) => (
+              <View key={p.id} style={{ marginRight: 10, width: 200 }}>
+                <Image source={{ uri: p.image_url }} style={{ width: 200, height: 150, borderRadius: 10, backgroundColor: card }} />
+                {p.caption ? (
+                  <Text style={{ color: subtext, marginTop: 4 }} numberOfLines={2}>
+                    {p.caption}
+                  </Text>
+                ) : null}
+              </View>
+            ))}
+          </ScrollView>
+        )}
+
         <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 32, marginBottom: 8 }}>Reviews</Text>
         {reviews.length === 0 ? (
           <Text style={{ color: subtext }}>No reviews yet</Text>
@@ -1040,9 +1304,15 @@ function CustomerHome({ name }: { name: string }) {
           reviews.map((r) => (
             <View key={r.id} style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginBottom: 10 }}>
               <Text style={{ color: "#ffcc00", fontSize: 16 }}>
-                {"★".repeat(r.rating)}
+                Pro {"★".repeat(r.rating)}
                 {"☆".repeat(5 - r.rating)}
               </Text>
+              {r.job_rating ? (
+                <Text style={{ color: "#ffcc00", fontSize: 16 }}>
+                  Job {"★".repeat(r.job_rating)}
+                  {"☆".repeat(5 - r.job_rating)}
+                </Text>
+              ) : null}
               {r.comment ? <Text style={{ color: text, marginTop: 6 }}>{r.comment}</Text> : null}
               <Text style={{ color: subtext, marginTop: 6 }}>
                 {r.customer_name || "Customer"} · {new Date(r.created_at).toLocaleDateString()}
@@ -1057,7 +1327,12 @@ function CustomerHome({ name }: { name: string }) {
   return (
     <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginHorizontal: 16 }}>
-        <Text style={{ fontSize: 28, fontWeight: "bold", color: text }}>TaskMate</Text>
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <TouchableOpacity onPress={changeAvatar}>
+            <Avatar url={avatarUrl} name={name} size={44} />
+          </TouchableOpacity>
+          <Text style={{ fontSize: 28, fontWeight: "bold", color: text, marginLeft: 12 }}>TaskMate</Text>
+        </View>
         <TouchableOpacity
           onPress={() => supabase.auth.signOut()}
           style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
@@ -1065,7 +1340,9 @@ function CustomerHome({ name }: { name: string }) {
           <Text style={{ color: text }}>Log out</Text>
         </TouchableOpacity>
       </View>
-      <Text style={{ color: subtext, marginLeft: 16, marginBottom: 12 }}>Hi {name}, here are pros near you</Text>
+      <Text style={{ color: subtext, marginLeft: 16, marginTop: 6, marginBottom: 12 }}>
+        Hi {name}, here are pros near you (tap your photo to change it)
+      </Text>
 
       <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 12 }}>
         {(["find", "requests"] as const).map((t) => (
@@ -1166,15 +1443,26 @@ function CustomerHome({ name }: { name: string }) {
               renderItem={({ item }) => (
                 <TouchableOpacity
                   onPress={() => setSelected(item)}
-                  style={{ marginVertical: 8, marginHorizontal: 16, padding: 16, borderRadius: 12, backgroundColor: card }}
+                  style={{
+                    marginVertical: 8,
+                    marginHorizontal: 16,
+                    padding: 16,
+                    borderRadius: 12,
+                    backgroundColor: card,
+                    flexDirection: "row",
+                    alignItems: "center",
+                  }}
                 >
-                  <Text style={{ fontSize: 18, fontWeight: "bold", color: text }}>{item.name}</Text>
-                  <Text style={{ color: subtext }}>
-                    {item.trade} · {ratingText(item.rating, item.review_count)}
-                  </Text>
-                  <Text style={{ color: text, marginTop: 6 }}>
-                    {item.km.toFixed(1)} km away · about {item.mins} min
-                  </Text>
+                  <Avatar url={item.avatar_url} name={item.name} size={56} />
+                  <View style={{ marginLeft: 14, flex: 1 }}>
+                    <Text style={{ fontSize: 18, fontWeight: "bold", color: text }}>{item.name}</Text>
+                    <Text style={{ color: subtext }}>
+                      {item.trade} · {ratingText(item.rating, item.review_count)}
+                    </Text>
+                    <Text style={{ color: text, marginTop: 4 }}>
+                      {item.km.toFixed(1)} km away · about {item.mins} min
+                    </Text>
+                  </View>
                 </TouchableOpacity>
               )}
             />
@@ -1208,10 +1496,10 @@ export default function App() {
     (async () => {
       const { data } = await supabase
         .from("profiles")
-        .select("full_name, role")
+        .select("full_name, role, avatar_url")
         .eq("id", session.user.id)
         .single();
-      setProfile(data ?? { full_name: null, role: "customer" });
+      setProfile(data ?? { full_name: null, role: "customer", avatar_url: null });
     })();
   }, [session?.user.id]);
 
@@ -1229,6 +1517,11 @@ export default function App() {
   return profile.role === "pro" ? (
     <ProHome name={name} userId={session.user.id} />
   ) : (
-    <CustomerHome name={name} />
+    <CustomerHome
+      name={name}
+      userId={session.user.id}
+      avatarUrl={profile.avatar_url}
+      onAvatarChange={(url) => setProfile({ ...profile, avatar_url: url })}
+    />
   );
 }
