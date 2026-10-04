@@ -4,7 +4,19 @@ import { createClient } from "@supabase/supabase-js";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, FlatList, Image, ScrollView, Text, TextInput, TouchableOpacity, View, useColorScheme } from "react-native";
+import {
+  Alert,
+  FlatList,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+  useColorScheme,
+} from "react-native";
 import { WebView } from "react-native-webview";
 
 const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
@@ -28,9 +40,10 @@ type DbPro = {
   lat: number;
   lng: number;
   avatar_url: string | null;
+  verified: boolean;
 };
 type Pro = DbPro & { km: number; mins: number };
-type Profile = { full_name: string | null; role: string; avatar_url: string | null };
+type Profile = { full_name: string | null; role: string; avatar_url: string | null; phone: string | null };
 type Req = {
   id: string;
   message: string | null;
@@ -69,6 +82,9 @@ type ReviewRow = {
 };
 type PortfolioItem = { id: string; image_url: string; caption: string | null };
 type ReviewTarget = { requestId: string; proId: string; proName: string };
+type ChatTarget = { requestId: string; title: string };
+type Msg = { id: string; sender_id: string; body: string; created_at: string };
+type Verification = { user_id: string; nrc_front_path: string; nrc_back_path: string; status: string };
 
 const CATEGORIES = [
   "All",
@@ -84,6 +100,9 @@ const CATEGORIES = [
   "Woodworker",
 ];
 
+const CHAT_OPEN = ["accepted", "on_the_way", "arrived"];
+const CHAT_VISIBLE = ["accepted", "on_the_way", "arrived", "completed"];
+
 function mapPro(p: any): DbPro {
   return {
     ...p,
@@ -91,6 +110,7 @@ function mapPro(p: any): DbPro {
     job_rating: p.job_rating == null ? null : Number(p.job_rating),
     review_count: p.review_count ?? 0,
     avatar_url: p.avatar_url ?? null,
+    verified: !!p.verified,
   };
 }
 
@@ -109,9 +129,28 @@ function statusInfo(status: string) {
       return { label: "On the way 🚗", color: "#0a7cff" };
     case "arrived":
       return { label: "Arrived 📍", color: "#30d158" };
+    case "completed":
+      return { label: "Completed ✅", color: "#8e8e93" };
     default:
       return { label: "Waiting for reply", color: "#ff9f0a" };
   }
+}
+
+// Zambian numbers: 0977123456 or 977123456 become +260977123456
+function normalizePhone(raw: string): string | null {
+  let p = raw.replace(/[\s\-()]/g, "");
+  if (p.startsWith("+")) {
+    // keep as is
+  } else if (p.startsWith("00")) {
+    p = "+" + p.slice(2);
+  } else if (p.startsWith("0")) {
+    p = "+260" + p.slice(1);
+  } else if (p.startsWith("260")) {
+    p = "+" + p;
+  } else {
+    p = "+260" + p;
+  }
+  return /^\+\d{9,15}$/.test(p) ? p : null;
 }
 
 function useTheme() {
@@ -133,18 +172,18 @@ function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number) {
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-async function pickImage(square: boolean) {
+async function pickImage(mode: "square" | "wide" | "free") {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images"],
-    allowsEditing: true,
-    aspect: square ? [1, 1] : [4, 3],
-    quality: 0.6,
+    allowsEditing: mode !== "free",
+    aspect: mode === "square" ? [1, 1] : [4, 3],
+    quality: mode === "free" ? 0.7 : 0.6,
   });
   if (result.canceled) return null;
   return result.assets[0].uri;
 }
 
-async function uploadImage(bucket: string, path: string, uri: string) {
+async function uploadFile(bucket: string, path: string, uri: string) {
   const res = await fetch(uri);
   const buf = await res.arrayBuffer();
   const { error } = await supabase.storage.from(bucket).upload(path, buf, {
@@ -152,6 +191,10 @@ async function uploadImage(bucket: string, path: string, uri: string) {
     upsert: true,
   });
   if (error) throw error;
+}
+
+async function uploadImage(bucket: string, path: string, uri: string) {
+  await uploadFile(bucket, path, uri);
   const { data } = supabase.storage.from(bucket).getPublicUrl(path);
   return `${data.publicUrl}?t=${Date.now()}`;
 }
@@ -208,7 +251,7 @@ function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
   function openPro(id) { window.ReactNativeWebView.postMessage(String(id)); }
   pros.forEach(function (p) {
     L.marker([p.lat, p.lng]).addTo(map).bindPopup(
-      '<b>' + p.name + '</b><br>' + p.trade + ' · ' + p.km.toFixed(1) + ' km<br>' +
+      '<b>' + p.name + (p.verified ? ' ✅' : '') + '</b><br>' + p.trade + ' · ' + p.km.toFixed(1) + ' km<br>' +
       '<button data-id="' + p.id + '" onclick="openPro(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View profile</button>'
     );
   });
@@ -268,6 +311,7 @@ function AuthScreen() {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [role, setRole] = useState<"customer" | "pro">("customer");
   const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -277,22 +321,29 @@ function AuthScreen() {
       Alert.alert("Missing details", "Please enter your email and password.");
       return;
     }
-    if (mode === "signup" && !fullName.trim()) {
-      Alert.alert("Missing details", "Please enter your full name.");
-      return;
-    }
-    setBusy(true);
     if (mode === "signup") {
+      if (!fullName.trim()) {
+        Alert.alert("Missing details", "Please enter your full name.");
+        return;
+      }
+      const normalized = normalizePhone(phone);
+      if (!normalized) {
+        Alert.alert("Check your phone number", "Enter a valid phone number, for example 0977 123 456.");
+        return;
+      }
+      setBusy(true);
       const { error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
-        options: { data: { full_name: fullName.trim(), role } },
+        options: { data: { full_name: fullName.trim(), role, phone: normalized } },
       });
       if (error) Alert.alert("Sign up failed", error.message);
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) Alert.alert("Login failed", error.message);
+      setBusy(false);
+      return;
     }
+    setBusy(true);
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) Alert.alert("Login failed", error.message);
     setBusy(false);
   }
 
@@ -338,6 +389,14 @@ function AuthScreen() {
             onChangeText={setFullName}
             placeholder="Full name"
             placeholderTextColor={subtext}
+            style={inputStyle}
+          />
+          <TextInput
+            value={phone}
+            onChangeText={setPhone}
+            placeholder="Phone number, e.g. 0977 123 456"
+            placeholderTextColor={subtext}
+            keyboardType="phone-pad"
             style={inputStyle}
           />
         </>
@@ -387,6 +446,301 @@ function AuthScreen() {
   );
 }
 
+function PhoneScreen({ userId, onSaved }: { userId: string; onSaved: (phone: string) => void }) {
+  const { bg, text, subtext, card } = useTheme();
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save() {
+    const normalized = normalizePhone(phone);
+    if (!normalized) {
+      Alert.alert("Check your phone number", "Enter a valid phone number, for example 0977 123 456.");
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase.from("profiles").update({ phone: normalized }).eq("id", userId);
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not save", error.message);
+      return;
+    }
+    onSaved(normalized);
+  }
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: bg }}
+      contentContainerStyle={{ paddingTop: 100, paddingHorizontal: 20 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Text style={{ fontSize: 28, fontWeight: "bold", color: text }}>Add your phone number</Text>
+      <Text style={{ color: subtext, marginTop: 8, marginBottom: 20 }}>
+        TaskMate needs a phone number for every account. It is kept private and is not shown to other users.
+      </Text>
+      <TextInput
+        value={phone}
+        onChangeText={setPhone}
+        placeholder="e.g. 0977 123 456"
+        placeholderTextColor={subtext}
+        keyboardType="phone-pad"
+        style={{ backgroundColor: card, color: text, padding: 14, borderRadius: 12 }}
+      />
+      <TouchableOpacity
+        onPress={save}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 16,
+          borderRadius: 12,
+          alignItems: "center",
+          marginTop: 20,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>{busy ? "Saving..." : "Continue"}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity onPress={() => supabase.auth.signOut()} style={{ marginTop: 20 }}>
+        <Text style={{ color: subtext, textAlign: "center" }}>Log out</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
+function ChatScreen({
+  target,
+  userId,
+  onBack,
+}: {
+  target: ChatTarget;
+  userId: string;
+  onBack: () => void;
+}) {
+  const { bg, text, subtext, card } = useTheme();
+  const [messages, setMessages] = useState<Msg[]>([]);
+  const [status, setStatus] = useState("");
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const listRef = useRef<FlatList<Msg>>(null);
+
+  async function load() {
+    const [m, r] = await Promise.all([
+      supabase
+        .from("messages")
+        .select("id, sender_id, body, created_at")
+        .eq("request_id", target.requestId)
+        .order("created_at", { ascending: true }),
+      supabase.from("requests").select("status").eq("id", target.requestId).single(),
+    ]);
+    if (m.data) setMessages(m.data as Msg[]);
+    if (r.data) setStatus(r.data.status);
+  }
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 4000);
+    return () => clearInterval(timer);
+  }, [target.requestId]);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+    }
+  }, [messages.length]);
+
+  const open = CHAT_OPEN.includes(status);
+
+  async function send() {
+    const body = draft.trim();
+    if (!body) return;
+    setSending(true);
+    const { error } = await supabase.from("messages").insert({ request_id: target.requestId, body });
+    setSending(false);
+    if (error) {
+      Alert.alert("Could not send", error.message);
+      return;
+    }
+    setDraft("");
+    load();
+  }
+
+  return (
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: bg }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      <View style={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 12 }}>
+        <TouchableOpacity onPress={onBack}>
+          <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+        </TouchableOpacity>
+        <Text style={{ color: text, fontSize: 22, fontWeight: "bold", marginTop: 12 }}>{target.title}</Text>
+      </View>
+
+      <FlatList
+        ref={listRef}
+        data={messages}
+        keyExtractor={(m) => m.id}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 12 }}
+        ListEmptyComponent={
+          <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>
+            {open ? "No messages yet. Say hello 👋" : "No messages in this chat."}
+          </Text>
+        }
+        renderItem={({ item }) => {
+          const mine = item.sender_id === userId;
+          return (
+            <View style={{ alignItems: mine ? "flex-end" : "flex-start", marginBottom: 8 }}>
+              <View
+                style={{
+                  maxWidth: "80%",
+                  backgroundColor: mine ? "#0a7cff" : card,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 16,
+                }}
+              >
+                <Text style={{ color: mine ? "#ffffff" : text }}>{item.body}</Text>
+              </View>
+              <Text style={{ color: subtext, fontSize: 11, marginTop: 2 }}>
+                {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </Text>
+            </View>
+          );
+        }}
+      />
+
+      {open ? (
+        <View style={{ flexDirection: "row", padding: 12, paddingBottom: 24, alignItems: "flex-end" }}>
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="Type a message"
+            placeholderTextColor={subtext}
+            multiline
+            maxLength={2000}
+            style={{
+              flex: 1,
+              backgroundColor: card,
+              color: text,
+              borderRadius: 20,
+              paddingHorizontal: 14,
+              paddingVertical: 10,
+              maxHeight: 120,
+            }}
+          />
+          <TouchableOpacity
+            onPress={send}
+            disabled={sending}
+            style={{
+              backgroundColor: sending ? "#6aa9f5" : "#0a7cff",
+              borderRadius: 20,
+              paddingHorizontal: 16,
+              paddingVertical: 12,
+              marginLeft: 8,
+            }}
+          >
+            <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Send</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={{ backgroundColor: card, padding: 14, paddingBottom: 28 }}>
+          <Text style={{ color: subtext, textAlign: "center" }}>
+            {status
+              ? "This chat is closed because the job is finished. Messages are kept for records."
+              : "Loading..."}
+          </Text>
+        </View>
+      )}
+    </KeyboardAvoidingView>
+  );
+}
+
+function NrcUpload({ userId, onDone }: { userId: string; onDone: (v: Verification) => void }) {
+  const { text, subtext, card } = useTheme();
+  const [front, setFront] = useState<string | null>(null);
+  const [back, setBack] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function choose(side: "front" | "back") {
+    const uri = await pickImage("free");
+    if (!uri) return;
+    if (side === "front") setFront(uri);
+    else setBack(uri);
+  }
+
+  async function submit() {
+    if (!front || !back) {
+      Alert.alert("Both sides needed", "Please add a photo of the front and the back of your NRC.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const frontPath = `${userId}/front.jpg`;
+      const backPath = `${userId}/back.jpg`;
+      await uploadFile("nrc", frontPath, front);
+      await uploadFile("nrc", backPath, back);
+      const { data, error } = await supabase
+        .from("pro_verifications")
+        .insert({ user_id: userId, nrc_front_path: frontPath, nrc_back_path: backPath })
+        .select()
+        .single();
+      if (error) throw error;
+      onDone(data as Verification);
+    } catch (e: any) {
+      Alert.alert("Could not submit your NRC", e.message ?? "Something went wrong");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const slot = (label: string, uri: string | null, side: "front" | "back") => (
+    <TouchableOpacity
+      onPress={() => choose(side)}
+      style={{
+        flex: 1,
+        height: 110,
+        backgroundColor: card,
+        borderRadius: 10,
+        alignItems: "center",
+        justifyContent: "center",
+        marginRight: side === "front" ? 8 : 0,
+        overflow: "hidden",
+      }}
+    >
+      {uri ? (
+        <Image source={{ uri }} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
+      ) : (
+        <Text style={{ color: "#0a7cff", fontWeight: "bold" }}>+ {label}</Text>
+      )}
+    </TouchableOpacity>
+  );
+
+  return (
+    <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+      <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>Verify your identity</Text>
+      <Text style={{ color: subtext, marginTop: 4, marginBottom: 12 }}>
+        Add clear photos of the front and back of your NRC. They are stored privately and can only be seen by you and
+        the TaskMate admin.
+      </Text>
+      <View style={{ flexDirection: "row" }}>
+        {slot("Front of NRC", front, "front")}
+        {slot("Back of NRC", back, "back")}
+      </View>
+      <TouchableOpacity
+        onPress={submit}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 14,
+          borderRadius: 10,
+          alignItems: "center",
+          marginTop: 12,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontWeight: "bold" }}>{busy ? "Uploading..." : "Submit NRC"}</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 function ProHome({ name, userId }: { name: string; userId: string }) {
   const { bg, text, subtext, card } = useTheme();
   const [listing, setListing] = useState<DbPro | null>(null);
@@ -398,6 +752,9 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
   const [caption, setCaption] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [verif, setVerif] = useState<Verification | null>(null);
+  const [nrcUrls, setNrcUrls] = useState<{ front: string | null; back: string | null } | null>(null);
+  const [chat, setChat] = useState<ChatTarget | null>(null);
 
   async function loadRequests(proId: string) {
     setRefreshing(true);
@@ -422,14 +779,33 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
 
   useEffect(() => {
     (async () => {
-      const { data } = await supabase.from("pros").select("*").eq("user_id", userId).maybeSingle();
-      if (data) {
-        setListing(mapPro(data));
-        await Promise.all([loadRequests(data.id), loadPortfolio(data.id)]);
+      const [pro, v] = await Promise.all([
+        supabase.from("pros").select("*").eq("user_id", userId).maybeSingle(),
+        supabase.from("pro_verifications").select("*").eq("user_id", userId).maybeSingle(),
+      ]);
+      setVerif((v.data as Verification) ?? null);
+      if (pro.data) {
+        setListing(mapPro(pro.data));
+        await Promise.all([loadRequests(pro.data.id), loadPortfolio(pro.data.id)]);
       }
       setLoading(false);
     })();
   }, [userId]);
+
+  // Let the owner see their own NRC photos (private, short-lived links)
+  useEffect(() => {
+    if (!verif) {
+      setNrcUrls(null);
+      return;
+    }
+    (async () => {
+      const [f, b] = await Promise.all([
+        supabase.storage.from("nrc").createSignedUrl(verif.nrc_front_path, 3600),
+        supabase.storage.from("nrc").createSignedUrl(verif.nrc_back_path, 3600),
+      ]);
+      setNrcUrls({ front: f.data?.signedUrl ?? null, back: b.data?.signedUrl ?? null });
+    })();
+  }, [verif?.nrc_front_path]);
 
   // While a trip is active, share this phone's location every few seconds
   const activeId = requests.find((r) => r.status === "on_the_way")?.id;
@@ -487,7 +863,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   async function changeAvatar() {
     if (!listing) return;
     try {
-      const uri = await pickImage(true);
+      const uri = await pickImage("square");
       if (!uri) return;
       const url = await uploadImage("avatars", `${userId}/avatar.jpg`, uri);
       const { error } = await supabase.from("pros").update({ avatar_url: url }).eq("id", listing.id);
@@ -501,7 +877,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   async function addJobPhoto() {
     if (!listing) return;
     try {
-      const uri = await pickImage(false);
+      const uri = await pickImage("wide");
       if (!uri) return;
       setUploading(true);
       const url = await uploadImage("portfolio", `${userId}/${Date.now()}.jpg`, uri);
@@ -533,7 +909,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     ]);
   }
 
-  async function answer(id: string, status: "accepted" | "declined" | "on_the_way" | "arrived") {
+  async function answer(id: string, status: "accepted" | "declined" | "on_the_way" | "arrived" | "completed") {
     if (status === "on_the_way" && activeId && activeId !== id) {
       Alert.alert("Finish your current trip first", "Tap 'I've arrived' on your active job before starting another.");
       return;
@@ -558,6 +934,10 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     </View>
   );
 
+  if (chat) {
+    return <ChatScreen target={chat} userId={userId} onBack={() => setChat(null)} />;
+  }
+
   if (loading) {
     return (
       <View style={{ flex: 1, paddingTop: 60, paddingHorizontal: 16, backgroundColor: bg }}>
@@ -574,47 +954,62 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
         contentContainerStyle={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 40 }}
       >
         {header}
-        <Text style={{ color: subtext, marginBottom: 20 }}>Welcome, {name}</Text>
+        <Text style={{ color: subtext, marginBottom: 8 }}>Welcome, {name}</Text>
 
-        <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginBottom: 6 }}>Set up your listing</Text>
-        <Text style={{ color: subtext, marginBottom: 14 }}>
-          Choose your trade. Your current location will be used so customers can find you on the map.
-        </Text>
+        {!verif ? (
+          <NrcUpload userId={userId} onDone={setVerif} />
+        ) : (
+          <>
+            <View style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginTop: 12 }}>
+              <Text style={{ color: "#30d158", fontWeight: "bold" }}>✅ NRC submitted</Text>
+              <Text style={{ color: subtext, marginTop: 4 }}>
+                The TaskMate admin will review it. You can set up your listing now.
+              </Text>
+            </View>
 
-        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
-          {CATEGORIES.slice(1).map((c) => (
+            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24, marginBottom: 6 }}>
+              Set up your listing
+            </Text>
+            <Text style={{ color: subtext, marginBottom: 14 }}>
+              Choose your trade. Your current location will be used so customers can find you on the map.
+            </Text>
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+              {CATEGORIES.slice(1).map((c) => (
+                <TouchableOpacity
+                  key={c}
+                  onPress={() => setTrade(c)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 20,
+                    marginRight: 8,
+                    marginBottom: 8,
+                    backgroundColor: trade === c ? "#0a7cff" : card,
+                  }}
+                >
+                  <Text style={{ color: trade === c ? "#ffffff" : text }}>{c}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
             <TouchableOpacity
-              key={c}
-              onPress={() => setTrade(c)}
+              onPress={createListing}
+              disabled={saving}
               style={{
-                paddingHorizontal: 14,
-                paddingVertical: 8,
-                borderRadius: 20,
-                marginRight: 8,
-                marginBottom: 8,
-                backgroundColor: trade === c ? "#0a7cff" : card,
+                backgroundColor: saving ? "#6aa9f5" : "#0a7cff",
+                padding: 16,
+                borderRadius: 12,
+                marginTop: 16,
+                alignItems: "center",
               }}
             >
-              <Text style={{ color: trade === c ? "#ffffff" : text }}>{c}</Text>
+              <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+                {saving ? "Creating..." : "Create my listing"}
+              </Text>
             </TouchableOpacity>
-          ))}
-        </View>
-
-        <TouchableOpacity
-          onPress={createListing}
-          disabled={saving}
-          style={{
-            backgroundColor: saving ? "#6aa9f5" : "#0a7cff",
-            padding: 16,
-            borderRadius: 12,
-            marginTop: 16,
-            alignItems: "center",
-          }}
-        >
-          <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
-            {saving ? "Creating..." : "Create my listing"}
-          </Text>
-        </TouchableOpacity>
+          </>
+        )}
       </ScrollView>
     );
   }
@@ -648,7 +1043,10 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                 <Avatar url={listing.avatar_url} name={listing.name} size={64} />
               </TouchableOpacity>
               <View style={{ marginLeft: 14, flex: 1 }}>
-                <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>{listing.name}</Text>
+                <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>
+                  {listing.name}
+                  {listing.verified ? " ✅" : ""}
+                </Text>
                 <Text style={{ color: subtext }}>
                   {listing.trade} · {ratingText(listing.rating, listing.review_count)}
                 </Text>
@@ -658,6 +1056,37 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                 <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
               </View>
             </View>
+
+            {!verif ? (
+              <NrcUpload userId={userId} onDone={setVerif} />
+            ) : (
+              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Verification</Text>
+                <Text
+                  style={{
+                    color: listing.verified ? "#30d158" : verif.status === "rejected" ? "#ff453a" : "#ff9f0a",
+                    marginTop: 4,
+                  }}
+                >
+                  {listing.verified
+                    ? "Verified ✅"
+                    : verif.status === "rejected"
+                    ? "Rejected. Please contact TaskMate support."
+                    : "Under review by the TaskMate admin"}
+                </Text>
+                {nrcUrls ? (
+                  <View style={{ flexDirection: "row", marginTop: 10 }}>
+                    {nrcUrls.front ? (
+                      <Image source={{ uri: nrcUrls.front }} style={{ flex: 1, height: 90, borderRadius: 8, marginRight: 8 }} />
+                    ) : null}
+                    {nrcUrls.back ? (
+                      <Image source={{ uri: nrcUrls.back }} style={{ flex: 1, height: 90, borderRadius: 8 }} />
+                    ) : null}
+                  </View>
+                ) : null}
+                <Text style={{ color: subtext, marginTop: 8 }}>Only you and the TaskMate admin can see these photos.</Text>
+              </View>
+            )}
 
             <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>My work</Text>
             <Text style={{ color: subtext, marginBottom: 10 }}>
@@ -766,6 +1195,26 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                   </TouchableOpacity>
                 </View>
               )}
+
+              {item.status === "arrived" && (
+                <TouchableOpacity
+                  onPress={() => answer(item.id, "completed")}
+                  style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
+                >
+                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Mark job as done</Text>
+                </TouchableOpacity>
+              )}
+
+              {CHAT_VISIBLE.includes(item.status) && (
+                <TouchableOpacity
+                  onPress={() => setChat({ requestId: item.id, title: item.customer_name || "Customer" })}
+                  style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+                >
+                  <Text style={{ color: text, fontWeight: "bold" }}>
+                    {item.status === "completed" ? "💬 View chat history" : "💬 Chat"}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           );
         }}
@@ -821,6 +1270,8 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
   if (row) {
     if (row.status === "arrived") {
       line = "Your pro has arrived 📍";
+    } else if (row.status === "completed") {
+      line = "This job is complete ✅";
     } else if (row.status === "on_the_way") {
       if (row.pro_lat != null && row.pro_lng != null && row.customer_lat != null && row.customer_lng != null) {
         const km = distanceKm(row.pro_lat, row.pro_lng, row.customer_lat, row.customer_lng);
@@ -977,9 +1428,11 @@ function ReviewScreen({
 function MyRequests({
   onTrack,
   onReview,
+  onChat,
 }: {
   onTrack: (id: string) => void;
   onReview: (t: ReviewTarget) => void;
+  onChat: (t: ChatTarget) => void;
 }) {
   const { text, subtext, card } = useTheme();
   const [items, setItems] = useState<MyReq[] | null>(null);
@@ -1034,6 +1487,7 @@ function MyRequests({
         const pro = Array.isArray(item.pros) ? item.pros[0] : item.pros;
         const info = statusInfo(item.status);
         const canTrack = item.status === "on_the_way" || item.status === "arrived";
+        const canReview = item.status === "arrived" || item.status === "completed";
         const reviewed = Array.isArray(item.reviews) ? item.reviews.length > 0 : !!item.reviews;
         return (
           <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
@@ -1057,7 +1511,18 @@ function MyRequests({
               </TouchableOpacity>
             )}
 
-            {item.status === "arrived" && !reviewed && (
+            {CHAT_VISIBLE.includes(item.status) && (
+              <TouchableOpacity
+                onPress={() => onChat({ requestId: item.id, title: pro?.name ?? "Pro" })}
+                style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+              >
+                <Text style={{ color: text, fontWeight: "bold" }}>
+                  {item.status === "completed" ? "💬 View chat history" : "💬 Chat"}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {canReview && !reviewed && (
               <TouchableOpacity
                 onPress={() => onReview({ requestId: item.id, proId: item.pro_id, proName: pro?.name ?? "this pro" })}
                 style={{ backgroundColor: "#ffcc00", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
@@ -1066,7 +1531,7 @@ function MyRequests({
               </TouchableOpacity>
             )}
 
-            {item.status === "arrived" && reviewed && (
+            {canReview && reviewed && (
               <Text style={{ color: subtext, marginTop: 10 }}>Thanks for your review ⭐</Text>
             )}
           </View>
@@ -1092,6 +1557,7 @@ function CustomerHome({
   const [tab, setTab] = useState<"find" | "requests">("find");
   const [tracking, setTracking] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
+  const [chatting, setChatting] = useState<ChatTarget | null>(null);
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Pro | null>(null);
@@ -1173,7 +1639,7 @@ function CustomerHome({
 
   async function changeAvatar() {
     try {
-      const uri = await pickImage(true);
+      const uri = await pickImage("square");
       if (!uri) return;
       const url = await uploadImage("avatars", `${userId}/avatar.jpg`, uri);
       const { error } = await supabase.from("profiles").update({ avatar_url: url }).eq("id", userId);
@@ -1206,6 +1672,10 @@ function CustomerHome({
     setTab("requests");
   }
 
+  if (chatting) {
+    return <ChatScreen target={chatting} userId={userId} onBack={() => setChatting(null)} />;
+  }
+
   if (tracking) {
     return <TrackScreen requestId={tracking} onBack={() => setTracking(null)} />;
   }
@@ -1233,11 +1703,15 @@ function CustomerHome({
         <View style={{ flexDirection: "row", alignItems: "center", marginTop: 24 }}>
           <Avatar url={selected.avatar_url} name={selected.name} size={80} />
           <View style={{ marginLeft: 14, flex: 1 }}>
-            <Text style={{ fontSize: 26, fontWeight: "bold", color: text }}>{selected.name}</Text>
+            <Text style={{ fontSize: 26, fontWeight: "bold", color: text }}>
+              {selected.name}
+              {selected.verified ? " ✅" : ""}
+            </Text>
             <Text style={{ color: subtext, fontSize: 16 }}>
               {selected.trade} · {ratingText(selected.rating, selected.review_count)}
             </Text>
             {selected.job_rating ? <Text style={{ color: subtext }}>🔧 Job quality {selected.job_rating}</Text> : null}
+            {selected.verified ? <Text style={{ color: "#30d158" }}>Verified by TaskMate</Text> : null}
           </View>
         </View>
 
@@ -1366,7 +1840,7 @@ function CustomerHome({
       </View>
 
       {tab === "requests" ? (
-        <MyRequests onTrack={setTracking} onReview={setReviewing} />
+        <MyRequests onTrack={setTracking} onReview={setReviewing} onChat={setChatting} />
       ) : (
         <>
           <TextInput
@@ -1455,7 +1929,10 @@ function CustomerHome({
                 >
                   <Avatar url={item.avatar_url} name={item.name} size={56} />
                   <View style={{ marginLeft: 14, flex: 1 }}>
-                    <Text style={{ fontSize: 18, fontWeight: "bold", color: text }}>{item.name}</Text>
+                    <Text style={{ fontSize: 18, fontWeight: "bold", color: text }}>
+                      {item.name}
+                      {item.verified ? " ✅" : ""}
+                    </Text>
                     <Text style={{ color: subtext }}>
                       {item.trade} · {ratingText(item.rating, item.review_count)}
                     </Text>
@@ -1496,10 +1973,10 @@ export default function App() {
     (async () => {
       const { data } = await supabase
         .from("profiles")
-        .select("full_name, role, avatar_url")
+        .select("full_name, role, avatar_url, phone")
         .eq("id", session.user.id)
         .single();
-      setProfile(data ?? { full_name: null, role: "customer", avatar_url: null });
+      setProfile(data ?? { full_name: null, role: "customer", avatar_url: null, phone: null });
     })();
   }, [session?.user.id]);
 
@@ -1512,6 +1989,10 @@ export default function App() {
   }
 
   if (!session || !profile) return <AuthScreen />;
+
+  if (!profile.phone) {
+    return <PhoneScreen userId={session.user.id} onSaved={(phone) => setProfile({ ...profile, phone })} />;
+  }
 
   const name = profile.full_name || "there";
   return profile.role === "pro" ? (
