@@ -52,6 +52,7 @@ type Req = {
   customer_avatar_url: string | null;
   customer_lat: number | null;
   customer_lng: number | null;
+  agreed_price: number | null;
   status: string;
   created_at: string;
 };
@@ -60,6 +61,7 @@ type MyReq = {
   id: string;
   pro_id: string;
   message: string | null;
+  agreed_price: number | null;
   status: string;
   created_at: string;
   pros: ProInfo | ProInfo[] | null;
@@ -93,6 +95,47 @@ type Verification = {
   selfie_left_path: string | null;
   selfie_right_path: string | null;
   status: string;
+};
+type Task = {
+  id: string;
+  customer_name: string | null;
+  title: string;
+  description: string | null;
+  category: string;
+  budget: number | null;
+  lat: number | null;
+  lng: number | null;
+  status: string;
+  created_at: string;
+};
+type OfferPro = {
+  id: string;
+  name: string;
+  trade: string;
+  specialty: string | null;
+  avatar_url: string | null;
+  rating: number | null;
+  review_count: number;
+  verified: boolean;
+};
+type Offer = {
+  id: string;
+  task_id: string;
+  pro_id: string;
+  price: number;
+  note: string | null;
+  status: string;
+  created_at: string;
+  pros: OfferPro | OfferPro[] | null;
+};
+type MyOffer = {
+  id: string;
+  task_id: string;
+  price: number;
+  note: string | null;
+  status: string;
+  created_at: string;
+  tasks: { title: string; category: string; status: string } | { title: string; category: string; status: string }[] | null;
 };
 
 const CATEGORIES = [
@@ -138,6 +181,19 @@ function isComplete(v: Verification | null) {
 function ratingText(r: number | null, count?: number) {
   if (!r) return "New";
   return count ? `⭐ ${r} (${count})` : `⭐ ${r}`;
+}
+
+function money(n: number | null | undefined) {
+  return n == null ? "No budget set" : `K${Number(n)}`;
+}
+
+function timeAgo(iso: string) {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} d ago`;
 }
 
 function statusInfo(status: string) {
@@ -703,7 +759,7 @@ function PhotoSlot({
   onPress: () => void;
   last?: boolean;
 }) {
-  const { bg, card } = useTheme();
+  const { bg } = useTheme();
   return (
     <TouchableOpacity
       onPress={onPress}
@@ -869,6 +925,724 @@ function VerificationUpload({
   );
 }
 
+function TaskForm({
+  name,
+  me,
+  onDone,
+  onCancel,
+}: {
+  name: string;
+  me: { lat: number; lng: number } | null;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const { text, subtext, card } = useTheme();
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [category, setCategory] = useState("Plumber");
+  const [budget, setBudget] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (title.trim().length < 3) {
+      Alert.alert("Add a title", "Please describe the task in a few words.");
+      return;
+    }
+    if (!me) {
+      Alert.alert("Location needed", "We could not find your location yet. Please try again in a moment.");
+      return;
+    }
+    let budgetValue: number | null = null;
+    if (budget.trim()) {
+      budgetValue = Number(budget.replace(/[^0-9.]/g, ""));
+      if (!isFinite(budgetValue)) {
+        Alert.alert("Check the budget", "Please enter the budget as a number, for example 150.");
+        return;
+      }
+    }
+    setBusy(true);
+    const { error } = await supabase.from("tasks").insert({
+      customer_name: name,
+      title: title.trim(),
+      description: description.trim() || null,
+      category,
+      budget: budgetValue,
+      lat: me.lat,
+      lng: me.lng,
+    });
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not post task", error.message);
+      return;
+    }
+    onDone();
+  }
+
+  return (
+    <ScrollView
+      contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <TouchableOpacity onPress={onCancel}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+      <Text style={{ color: text, fontSize: 22, fontWeight: "bold", marginTop: 12 }}>Post a task</Text>
+      <Text style={{ color: subtext, marginTop: 4, marginBottom: 14 }}>
+        Pros nearby will see it and send you offers. Only your approximate area is shown to them.
+      </Text>
+
+      <TextInput
+        value={title}
+        onChangeText={setTitle}
+        placeholder="What do you need? e.g. Fix a leaking tap"
+        placeholderTextColor={subtext}
+        maxLength={80}
+        style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12, marginBottom: 10 }}
+      />
+      <TextInput
+        value={description}
+        onChangeText={setDescription}
+        placeholder="More details (optional)"
+        placeholderTextColor={subtext}
+        multiline
+        maxLength={1000}
+        style={{
+          backgroundColor: card,
+          color: text,
+          padding: 12,
+          borderRadius: 12,
+          minHeight: 90,
+          textAlignVertical: "top",
+          marginBottom: 10,
+        }}
+      />
+      <TextInput
+        value={budget}
+        onChangeText={setBudget}
+        placeholder="Budget in Kwacha (optional)"
+        placeholderTextColor={subtext}
+        keyboardType="numeric"
+        style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12, marginBottom: 14 }}
+      />
+
+      <Text style={{ color: text, fontWeight: "bold", marginBottom: 8 }}>Type of pro needed</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+        {CATEGORIES.slice(1).map((c) => (
+          <TouchableOpacity
+            key={c}
+            onPress={() => setCategory(c)}
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 20,
+              marginRight: 8,
+              marginBottom: 8,
+              backgroundColor: category === c ? "#0a7cff" : card,
+            }}
+          >
+            <Text style={{ color: category === c ? "#ffffff" : text }}>{c}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      <TouchableOpacity
+        onPress={submit}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 16,
+          borderRadius: 12,
+          alignItems: "center",
+          marginTop: 12,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>{busy ? "Posting..." : "Post task"}</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
+function CustomerTaskDetail({
+  task,
+  me,
+  onBack,
+  onChanged,
+  onAccepted,
+}: {
+  task: Task;
+  me: { lat: number; lng: number } | null;
+  onBack: () => void;
+  onChanged: () => void;
+  onAccepted: () => void;
+}) {
+  const { text, subtext, card } = useTheme();
+  const [offers, setOffers] = useState<Offer[] | null>(null);
+  const [error, setError] = useState("");
+
+  async function load() {
+    const { data, error: err } = await supabase
+      .from("task_offers")
+      .select("*, pros(id, name, trade, specialty, avatar_url, rating, review_count, verified)")
+      .eq("task_id", task.id)
+      .order("price", { ascending: true });
+    if (err) setError(err.message);
+    else {
+      setError("");
+      setOffers((data ?? []) as unknown as Offer[]);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 10000);
+    return () => clearInterval(timer);
+  }, [task.id]);
+
+  function accept(offer: Offer, proName: string) {
+    Alert.alert(
+      "Accept this offer?",
+      `${proName} will do "${task.title}" for K${Number(offer.price)}. Other offers will be declined.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Accept",
+          onPress: async () => {
+            const { error: err } = await supabase.rpc("accept_offer", {
+              offer_id: offer.id,
+              cust_lat: me?.lat ?? null,
+              cust_lng: me?.lng ?? null,
+            });
+            if (err) {
+              Alert.alert("Could not accept", err.message);
+              return;
+            }
+            Alert.alert("Job started 🎉", "Chat with your pro and follow them on the map from My requests.");
+            onChanged();
+            onAccepted();
+          },
+        },
+      ]
+    );
+  }
+
+  function cancelTask() {
+    Alert.alert("Cancel this task?", "Pros will no longer see it.", [
+      { text: "Keep it", style: "cancel" },
+      {
+        text: "Cancel task",
+        style: "destructive",
+        onPress: async () => {
+          const { error: err } = await supabase.from("tasks").update({ status: "cancelled" }).eq("id", task.id);
+          if (err) {
+            Alert.alert("Could not cancel", err.message);
+            return;
+          }
+          onChanged();
+          onBack();
+        },
+      },
+    ]);
+  }
+
+  const statusColor = task.status === "open" ? "#30d158" : task.status === "assigned" ? "#0a7cff" : "#8e8e93";
+
+  return (
+    <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}>
+      <TouchableOpacity onPress={onBack}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+
+      <Text style={{ color: text, fontSize: 22, fontWeight: "bold", marginTop: 12 }}>{task.title}</Text>
+      <Text style={{ color: subtext, marginTop: 4 }}>
+        {task.category} · {money(task.budget)} · {timeAgo(task.created_at)}
+      </Text>
+      <Text style={{ color: statusColor, fontWeight: "bold", marginTop: 4 }}>
+        {task.status === "open" ? "Open for offers" : task.status === "assigned" ? "Assigned" : "Cancelled"}
+      </Text>
+      {task.description ? <Text style={{ color: text, marginTop: 10 }}>{task.description}</Text> : null}
+
+      <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24, marginBottom: 8 }}>Offers</Text>
+      {error ? (
+        <Text style={{ color: "#ff453a" }}>Could not load offers: {error}</Text>
+      ) : !offers ? (
+        <Text style={{ color: subtext }}>Loading...</Text>
+      ) : offers.length === 0 ? (
+        <Text style={{ color: subtext }}>No offers yet. Pros nearby can see your task, so check back soon.</Text>
+      ) : (
+        offers.map((o) => {
+          const pro = Array.isArray(o.pros) ? o.pros[0] : o.pros;
+          const accepted = o.status === "accepted";
+          return (
+            <View
+              key={o.id}
+              style={{
+                backgroundColor: card,
+                padding: 14,
+                borderRadius: 12,
+                marginBottom: 10,
+                borderWidth: accepted ? 2 : 0,
+                borderColor: "#30d158",
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <Avatar url={pro?.avatar_url} name={pro?.name} size={46} />
+                <View style={{ marginLeft: 10, flex: 1 }}>
+                  <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>
+                    {pro?.name ?? "Pro"}
+                    {pro?.verified ? " ✅" : ""}
+                  </Text>
+                  <Text style={{ color: subtext }}>
+                    {pro ? tradeLabel(pro) : ""} · {ratingText(pro?.rating != null ? Number(pro.rating) : null, pro?.review_count)}
+                  </Text>
+                </View>
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>K{Number(o.price)}</Text>
+              </View>
+              {o.note ? <Text style={{ color: text, marginTop: 8 }}>{o.note}</Text> : null}
+              {task.status === "open" ? (
+                <TouchableOpacity
+                  onPress={() => accept(o, pro?.name ?? "This pro")}
+                  style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 10 }}
+                >
+                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Accept offer</Text>
+                </TouchableOpacity>
+              ) : (
+                <Text style={{ color: accepted ? "#30d158" : subtext, marginTop: 8, fontWeight: "bold" }}>
+                  {accepted ? "Accepted ✅" : "Declined"}
+                </Text>
+              )}
+            </View>
+          );
+        })
+      )}
+
+      {task.status === "open" && (
+        <TouchableOpacity
+          onPress={cancelTask}
+          style={{ backgroundColor: card, padding: 14, borderRadius: 12, alignItems: "center", marginTop: 16 }}
+        >
+          <Text style={{ color: "#ff453a", fontWeight: "bold" }}>Cancel this task</Text>
+        </TouchableOpacity>
+      )}
+    </ScrollView>
+  );
+}
+
+function CustomerTasks({
+  name,
+  me,
+  onAccepted,
+}: {
+  name: string;
+  me: { lat: number; lng: number } | null;
+  onAccepted: () => void;
+}) {
+  const { text, subtext, card } = useTheme();
+  const [tasks, setTasks] = useState<(Task & { task_offers: { id: string }[] })[] | null>(null);
+  const [error, setError] = useState("");
+  const [mode, setMode] = useState<"list" | "form" | "detail">("list");
+  const [openTask, setOpenTask] = useState<Task | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function load(showSpinner: boolean) {
+    if (showSpinner) setRefreshing(true);
+    const { data, error: err } = await supabase
+      .from("tasks")
+      .select("*, task_offers(id)")
+      .order("created_at", { ascending: false });
+    if (err) setError(err.message);
+    else {
+      setError("");
+      setTasks((data ?? []) as any);
+    }
+    if (showSpinner) setRefreshing(false);
+  }
+
+  useEffect(() => {
+    load(false);
+    const timer = setInterval(() => load(false), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  if (mode === "form") {
+    return (
+      <TaskForm
+        name={name}
+        me={me}
+        onCancel={() => setMode("list")}
+        onDone={() => {
+          setMode("list");
+          load(false);
+        }}
+      />
+    );
+  }
+
+  if (mode === "detail" && openTask) {
+    return (
+      <CustomerTaskDetail
+        task={openTask}
+        me={me}
+        onBack={() => {
+          setMode("list");
+          setOpenTask(null);
+        }}
+        onChanged={() => load(false)}
+        onAccepted={onAccepted}
+      />
+    );
+  }
+
+  return (
+    <FlatList
+      data={tasks ?? []}
+      keyExtractor={(t) => t.id}
+      refreshing={refreshing}
+      onRefresh={() => load(true)}
+      contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+      ListHeaderComponent={
+        <View style={{ marginBottom: 12 }}>
+          <TouchableOpacity
+            onPress={() => setMode("form")}
+            style={{ backgroundColor: "#0a7cff", padding: 14, borderRadius: 12, alignItems: "center" }}
+          >
+            <Text style={{ color: "#ffffff", fontWeight: "bold", fontSize: 16 }}>+ Post a task</Text>
+          </TouchableOpacity>
+          <Text style={{ color: subtext, marginTop: 8 }}>
+            Not sure which pro to pick? Post what you need and let pros send you offers.
+          </Text>
+          {error ? <Text style={{ color: "#ff453a", marginTop: 8 }}>Could not load tasks: {error}</Text> : null}
+        </View>
+      }
+      ListEmptyComponent={
+        tasks ? <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>You have not posted any tasks yet.</Text> : (
+          <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>Loading...</Text>
+        )
+      }
+      renderItem={({ item }) => {
+        const count = item.task_offers?.length ?? 0;
+        const color = item.status === "open" ? "#30d158" : item.status === "assigned" ? "#0a7cff" : "#8e8e93";
+        return (
+          <TouchableOpacity
+            onPress={() => {
+              setOpenTask(item);
+              setMode("detail");
+            }}
+            style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}
+          >
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text style={{ color: text, fontWeight: "bold", fontSize: 16, flex: 1 }}>{item.title}</Text>
+              <Text style={{ color, fontWeight: "bold", marginLeft: 8 }}>
+                {item.status === "open" ? "Open" : item.status === "assigned" ? "Assigned" : "Cancelled"}
+              </Text>
+            </View>
+            <Text style={{ color: subtext, marginTop: 4 }}>
+              {item.category} · {money(item.budget)} · {timeAgo(item.created_at)}
+            </Text>
+            <Text style={{ color: text, marginTop: 6 }}>
+              {count === 0 ? "No offers yet" : count === 1 ? "1 offer" : `${count} offers`}
+            </Text>
+          </TouchableOpacity>
+        );
+      }}
+    />
+  );
+}
+
+function ProTaskDetail({
+  task,
+  listing,
+  myOffer,
+  onBack,
+  onSent,
+}: {
+  task: Task;
+  listing: DbPro;
+  myOffer: MyOffer | null;
+  onBack: () => void;
+  onSent: () => void;
+}) {
+  const { text, subtext, card } = useTheme();
+  const [price, setPrice] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const km =
+    task.lat != null && task.lng != null ? distanceKm(listing.lat, listing.lng, task.lat, task.lng) : null;
+
+  async function send() {
+    const value = Number(price.replace(/[^0-9.]/g, ""));
+    if (!price.trim() || !isFinite(value) || value <= 0) {
+      Alert.alert("Enter your price", "Please enter your price in Kwacha, for example 150.");
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase.from("task_offers").insert({
+      task_id: task.id,
+      pro_id: listing.id,
+      price: value,
+      note: note.trim() || null,
+    });
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not send offer", error.message);
+      return;
+    }
+    Alert.alert("Offer sent ✅", "The customer will be able to see it and may accept it.");
+    onSent();
+  }
+
+  return (
+    <ScrollView
+      contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <TouchableOpacity onPress={onBack}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+      <Text style={{ color: text, fontSize: 22, fontWeight: "bold", marginTop: 12 }}>{task.title}</Text>
+      <Text style={{ color: subtext, marginTop: 4 }}>
+        {task.category} · {money(task.budget)}
+      </Text>
+      <Text style={{ color: subtext }}>
+        {km != null ? `About ${km.toFixed(1)} km from you · ` : ""}
+        {timeAgo(task.created_at)} · posted by {task.customer_name || "a customer"}
+      </Text>
+      {task.description ? <Text style={{ color: text, marginTop: 12 }}>{task.description}</Text> : null}
+      <Text style={{ color: subtext, marginTop: 10 }}>
+        The exact address is shared only if the customer accepts your offer.
+      </Text>
+
+      {myOffer ? (
+        <View style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginTop: 20 }}>
+          <Text style={{ color: text, fontWeight: "bold" }}>Your offer: K{Number(myOffer.price)}</Text>
+          {myOffer.note ? <Text style={{ color: subtext, marginTop: 4 }}>{myOffer.note}</Text> : null}
+          <Text
+            style={{
+              marginTop: 6,
+              fontWeight: "bold",
+              color: myOffer.status === "accepted" ? "#30d158" : myOffer.status === "declined" ? "#ff453a" : "#ff9f0a",
+            }}
+          >
+            {myOffer.status === "accepted"
+              ? "Accepted! Open your Dashboard to chat and start the job."
+              : myOffer.status === "declined"
+              ? "Not chosen"
+              : "Waiting for the customer"}
+          </Text>
+        </View>
+      ) : (
+        <>
+          <Text style={{ color: text, fontWeight: "bold", marginTop: 20, marginBottom: 8 }}>Make an offer</Text>
+          <TextInput
+            value={price}
+            onChangeText={setPrice}
+            placeholder="Your price in Kwacha, e.g. 150"
+            placeholderTextColor={subtext}
+            keyboardType="numeric"
+            style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12, marginBottom: 10 }}
+          />
+          <TextInput
+            value={note}
+            onChangeText={setNote}
+            placeholder="Short note: when you can come, what is included..."
+            placeholderTextColor={subtext}
+            multiline
+            maxLength={500}
+            style={{
+              backgroundColor: card,
+              color: text,
+              padding: 12,
+              borderRadius: 12,
+              minHeight: 80,
+              textAlignVertical: "top",
+            }}
+          />
+          <TouchableOpacity
+            onPress={send}
+            disabled={busy}
+            style={{
+              backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+              padding: 16,
+              borderRadius: 12,
+              alignItems: "center",
+              marginTop: 16,
+            }}
+          >
+            <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>{busy ? "Sending..." : "Send offer"}</Text>
+          </TouchableOpacity>
+        </>
+      )}
+    </ScrollView>
+  );
+}
+
+function ProTasks({ listing }: { listing: DbPro }) {
+  const { text, subtext, card } = useTheme();
+  const [sub, setSub] = useState<"browse" | "offers">("browse");
+  const [tasks, setTasks] = useState<Task[] | null>(null);
+  const [offers, setOffers] = useState<MyOffer[]>([]);
+  const [onlyMine, setOnlyMine] = useState(true);
+  const [openTask, setOpenTask] = useState<Task | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+
+  async function load(showSpinner: boolean) {
+    if (showSpinner) setRefreshing(true);
+    const [t, o] = await Promise.all([
+      supabase.from("tasks").select("*").eq("status", "open").order("created_at", { ascending: false }).limit(50),
+      supabase
+        .from("task_offers")
+        .select("id, task_id, price, note, status, created_at, tasks(title, category, status)")
+        .eq("pro_id", listing.id)
+        .order("created_at", { ascending: false }),
+    ]);
+    if (t.error) setError(t.error.message);
+    else {
+      setError("");
+      setTasks((t.data ?? []) as Task[]);
+    }
+    if (o.data) setOffers(o.data as unknown as MyOffer[]);
+    if (showSpinner) setRefreshing(false);
+  }
+
+  useEffect(() => {
+    load(false);
+    const timer = setInterval(() => load(false), 15000);
+    return () => clearInterval(timer);
+  }, [listing.id]);
+
+  const offeredIds = new Set(offers.map((o) => o.task_id));
+
+  const visible = (tasks ?? [])
+    .filter((t) => !onlyMine || listing.trade === "Other" || t.category === listing.trade)
+    .map((t) => ({
+      task: t,
+      km: t.lat != null && t.lng != null ? distanceKm(listing.lat, listing.lng, t.lat, t.lng) : null,
+    }))
+    .sort((a, b) => (a.km ?? 9999) - (b.km ?? 9999));
+
+  if (openTask) {
+    return (
+      <ProTaskDetail
+        task={openTask}
+        listing={listing}
+        myOffer={offers.find((o) => o.task_id === openTask.id) ?? null}
+        onBack={() => setOpenTask(null)}
+        onSent={() => {
+          setOpenTask(null);
+          load(false);
+        }}
+      />
+    );
+  }
+
+  const tabButton = (key: "browse" | "offers", label: string) => (
+    <TouchableOpacity
+      onPress={() => setSub(key)}
+      style={{
+        flex: 1,
+        padding: 10,
+        alignItems: "center",
+        borderRadius: 10,
+        marginRight: key === "browse" ? 8 : 0,
+        backgroundColor: sub === key ? "#0a7cff" : card,
+      }}
+    >
+      <Text style={{ color: sub === key ? "#ffffff" : text, fontWeight: "bold" }}>{label}</Text>
+    </TouchableOpacity>
+  );
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 10 }}>
+        {tabButton("browse", "Browse tasks")}
+        {tabButton("offers", `My offers (${offers.length})`)}
+      </View>
+
+      {sub === "browse" ? (
+        <FlatList
+          data={visible}
+          keyExtractor={(v) => v.task.id}
+          refreshing={refreshing}
+          onRefresh={() => load(true)}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+          ListHeaderComponent={
+            <View style={{ marginBottom: 10 }}>
+              {listing.trade !== "Other" && (
+                <TouchableOpacity onPress={() => setOnlyMine(!onlyMine)}>
+                  <Text style={{ color: "#0a7cff" }}>
+                    {onlyMine ? `Showing ${listing.trade} tasks only. Tap to show all` : "Showing all tasks. Tap to show only mine"}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {error ? <Text style={{ color: "#ff453a", marginTop: 6 }}>Could not load tasks: {error}</Text> : null}
+            </View>
+          }
+          ListEmptyComponent={
+            <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>
+              {tasks ? "No open tasks right now. Pull down to refresh." : "Loading..."}
+            </Text>
+          }
+          renderItem={({ item }) => (
+            <TouchableOpacity
+              onPress={() => setOpenTask(item.task)}
+              style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}
+            >
+              <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.task.title}</Text>
+              <Text style={{ color: subtext, marginTop: 4 }}>
+                {item.task.category} · {money(item.task.budget)}
+              </Text>
+              <Text style={{ color: subtext }}>
+                {item.km != null ? `About ${item.km.toFixed(1)} km away · ` : ""}
+                {timeAgo(item.task.created_at)}
+              </Text>
+              {item.task.description ? (
+                <Text style={{ color: text, marginTop: 6 }} numberOfLines={2}>
+                  {item.task.description}
+                </Text>
+              ) : null}
+              {offeredIds.has(item.task.id) ? (
+                <Text style={{ color: "#30d158", fontWeight: "bold", marginTop: 6 }}>Offer sent ✅</Text>
+              ) : null}
+            </TouchableOpacity>
+          )}
+        />
+      ) : (
+        <FlatList
+          data={offers}
+          keyExtractor={(o) => o.id}
+          refreshing={refreshing}
+          onRefresh={() => load(true)}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+          ListEmptyComponent={
+            <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>You have not sent any offers yet.</Text>
+          }
+          renderItem={({ item }) => {
+            const t = Array.isArray(item.tasks) ? item.tasks[0] : item.tasks;
+            const color = item.status === "accepted" ? "#30d158" : item.status === "declined" ? "#ff453a" : "#ff9f0a";
+            return (
+              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                  <Text style={{ color: text, fontWeight: "bold", fontSize: 16, flex: 1 }}>{t?.title ?? "Task"}</Text>
+                  <Text style={{ color: text, fontWeight: "bold" }}>K{Number(item.price)}</Text>
+                </View>
+                <Text style={{ color, fontWeight: "bold", marginTop: 4 }}>
+                  {item.status === "accepted"
+                    ? "Accepted! Open your Dashboard to chat and start the job."
+                    : item.status === "declined"
+                    ? "Not chosen"
+                    : "Waiting for the customer"}
+                </Text>
+                <Text style={{ color: subtext, marginTop: 4 }}>{timeAgo(item.created_at)}</Text>
+              </View>
+            );
+          }}
+        />
+      )}
+    </View>
+  );
+}
+
 function ProHome({ name, userId }: { name: string; userId: string }) {
   const { bg, text, subtext, card } = useTheme();
   const [listing, setListing] = useState<DbPro | null>(null);
@@ -884,6 +1658,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [verif, setVerif] = useState<Verification | null>(null);
   const [proofUrls, setProofUrls] = useState<Record<string, string>>({});
   const [chat, setChat] = useState<ChatTarget | null>(null);
+  const [proTab, setProTab] = useState<"dashboard" | "tasks">("dashboard");
 
   async function loadRequests(proId: string) {
     setRefreshing(true);
@@ -1191,209 +1966,235 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   return (
     <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
       <View style={{ paddingHorizontal: 16 }}>{header}</View>
-      <FlatList
-        data={requests}
-        keyExtractor={(r) => r.id}
-        refreshing={refreshing}
-        onRefresh={() => {
-          loadRequests(listing.id);
-          loadPortfolio(listing.id);
-        }}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
-        ListHeaderComponent={
-          <View style={{ marginBottom: 12 }}>
-            <View
-              style={{
-                backgroundColor: card,
-                padding: 16,
-                borderRadius: 12,
-                marginTop: 12,
-                flexDirection: "row",
-                alignItems: "center",
-              }}
-            >
-              <TouchableOpacity onPress={changeAvatar}>
-                <Avatar url={listing.avatar_url} name={listing.name} size={64} />
-              </TouchableOpacity>
-              <View style={{ marginLeft: 14, flex: 1 }}>
-                <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>
-                  {listing.name}
-                  {listing.verified ? " ✅" : ""}
-                </Text>
-                <Text style={{ color: subtext }}>
-                  {tradeLabel(listing)} · {ratingText(listing.rating, listing.review_count)}
-                </Text>
-                {listing.job_rating ? (
-                  <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text>
-                ) : null}
-                <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
-              </View>
-            </View>
 
-            {!isComplete(verif) ? (
-              <VerificationUpload userId={userId} existing={verif} onDone={setVerif} />
-            ) : (
-              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
-                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Verification</Text>
-                <Text
-                  style={{
-                    color: listing.verified ? "#30d158" : verif?.status === "rejected" ? "#ff453a" : "#ff9f0a",
-                    marginTop: 4,
-                  }}
-                >
-                  {listing.verified
-                    ? "Fully verified ✅"
-                    : verif?.status === "rejected"
-                    ? "Rejected. Please contact TaskMate support."
-                    : "Under review by the TaskMate admin"}
-                </Text>
-                <View style={{ flexDirection: "row", marginTop: 10 }}>
-                  {proofImage("nrcFront")}
-                  {proofImage("nrcBack", true)}
-                </View>
-                <View style={{ flexDirection: "row", marginTop: 6 }}>
-                  {proofImage("selfieFront")}
-                  {proofImage("selfieLeft")}
-                  {proofImage("selfieRight", true)}
-                </View>
-                <Text style={{ color: subtext, marginTop: 8 }}>
-                  Only you and the TaskMate admin can see these photos.
-                </Text>
-              </View>
-            )}
-
-            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>My work</Text>
-            <Text style={{ color: subtext, marginBottom: 10 }}>
-              Show customers jobs you have finished. Press and hold a photo to remove it.
+      <View style={{ flexDirection: "row", marginHorizontal: 16, marginTop: 10, marginBottom: 10 }}>
+        {(["dashboard", "tasks"] as const).map((t) => (
+          <TouchableOpacity
+            key={t}
+            onPress={() => setProTab(t)}
+            style={{
+              flex: 1,
+              padding: 10,
+              alignItems: "center",
+              borderRadius: 10,
+              marginRight: t === "dashboard" ? 8 : 0,
+              backgroundColor: proTab === t ? "#0a7cff" : card,
+            }}
+          >
+            <Text style={{ color: proTab === t ? "#ffffff" : text, fontWeight: "bold" }}>
+              {t === "dashboard" ? "Dashboard" : "Tasks board"}
             </Text>
-            <TextInput
-              value={caption}
-              onChangeText={setCaption}
-              placeholder="Caption (optional), e.g. Fixed a kitchen sink"
-              placeholderTextColor={subtext}
-              style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12 }}
-            />
-            <TouchableOpacity
-              onPress={addJobPhoto}
-              disabled={uploading}
-              style={{
-                backgroundColor: uploading ? "#6aa9f5" : "#0a7cff",
-                padding: 12,
-                borderRadius: 10,
-                alignItems: "center",
-                marginTop: 10,
-              }}
-            >
-              <Text style={{ color: "#ffffff", fontWeight: "bold" }}>
-                {uploading ? "Uploading..." : "+ Add a job photo"}
-              </Text>
-            </TouchableOpacity>
+          </TouchableOpacity>
+        ))}
+      </View>
 
-            {portfolio.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-                {portfolio.map((p) => (
-                  <TouchableOpacity key={p.id} onLongPress={() => removeJobPhoto(p)} style={{ marginRight: 10, width: 160 }}>
-                    <Image source={{ uri: p.image_url }} style={{ width: 160, height: 120, borderRadius: 10, backgroundColor: card }} />
-                    {p.caption ? (
-                      <Text style={{ color: subtext, marginTop: 4 }} numberOfLines={2}>
-                        {p.caption}
-                      </Text>
-                    ) : null}
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            )}
-
-            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24 }}>Requests</Text>
-            <Text style={{ color: subtext }}>Pull down to refresh. Keep this app open while you are on the way.</Text>
-          </View>
-        }
-        ListEmptyComponent={
-          <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>No requests yet</Text>
-        }
-        renderItem={({ item }) => {
-          const km =
-            item.customer_lat != null && item.customer_lng != null
-              ? distanceKm(listing.lat, listing.lng, item.customer_lat, item.customer_lng).toFixed(1)
-              : null;
-          const info = statusInfo(item.status);
-          return (
-            <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
-              <View style={{ flexDirection: "row", alignItems: "center" }}>
-                <Avatar url={item.customer_avatar_url} name={item.customer_name} size={40} />
-                <Text style={{ color: text, fontWeight: "bold", fontSize: 16, marginLeft: 10, flex: 1 }}>
-                  {item.customer_name || "Customer"}
-                </Text>
-                <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
-              </View>
-              <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
-              <Text style={{ color: subtext, marginTop: 8 }}>
-                {km ? `${km} km from your listing · ` : ""}
-                {new Date(item.created_at).toLocaleString()}
-              </Text>
-
-              {item.status === "pending" && (
-                <View style={{ flexDirection: "row", marginTop: 12 }}>
-                  <TouchableOpacity
-                    onPress={() => answer(item.id, "accepted")}
-                    style={{ flex: 1, backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginRight: 8 }}
-                  >
-                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Accept</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => answer(item.id, "declined")}
-                    style={{ flex: 1, backgroundColor: "#ff453a", padding: 12, borderRadius: 10, alignItems: "center" }}
-                  >
-                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Decline</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {item.status === "accepted" && (
-                <TouchableOpacity
-                  onPress={() => answer(item.id, "on_the_way")}
-                  style={{ backgroundColor: "#0a7cff", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
-                >
-                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>I'm on my way</Text>
+      {proTab === "tasks" ? (
+        <ProTasks listing={listing} />
+      ) : (
+        <FlatList
+          data={requests}
+          keyExtractor={(r) => r.id}
+          refreshing={refreshing}
+          onRefresh={() => {
+            loadRequests(listing.id);
+            loadPortfolio(listing.id);
+          }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+          ListHeaderComponent={
+            <View style={{ marginBottom: 12 }}>
+              <View
+                style={{
+                  backgroundColor: card,
+                  padding: 16,
+                  borderRadius: 12,
+                  flexDirection: "row",
+                  alignItems: "center",
+                }}
+              >
+                <TouchableOpacity onPress={changeAvatar}>
+                  <Avatar url={listing.avatar_url} name={listing.name} size={64} />
                 </TouchableOpacity>
-              )}
-
-              {item.status === "on_the_way" && (
-                <View style={{ marginTop: 12 }}>
-                  <Text style={{ color: subtext, marginBottom: 8 }}>Sharing your live location with this customer</Text>
-                  <TouchableOpacity
-                    onPress={() => answer(item.id, "arrived")}
-                    style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center" }}
-                  >
-                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>I've arrived</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {item.status === "arrived" && (
-                <TouchableOpacity
-                  onPress={() => answer(item.id, "completed")}
-                  style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
-                >
-                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Mark job as done</Text>
-                </TouchableOpacity>
-              )}
-
-              {CHAT_VISIBLE.includes(item.status) && (
-                <TouchableOpacity
-                  onPress={() => setChat({ requestId: item.id, title: item.customer_name || "Customer" })}
-                  style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
-                >
-                  <Text style={{ color: text, fontWeight: "bold" }}>
-                    {item.status === "completed" ? "💬 View chat history" : "💬 Chat"}
+                <View style={{ marginLeft: 14, flex: 1 }}>
+                  <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>
+                    {listing.name}
+                    {listing.verified ? " ✅" : ""}
                   </Text>
-                </TouchableOpacity>
+                  <Text style={{ color: subtext }}>
+                    {tradeLabel(listing)} · {ratingText(listing.rating, listing.review_count)}
+                  </Text>
+                  {listing.job_rating ? (
+                    <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text>
+                  ) : null}
+                  <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
+                </View>
+              </View>
+
+              {!isComplete(verif) ? (
+                <VerificationUpload userId={userId} existing={verif} onDone={setVerif} />
+              ) : (
+                <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+                  <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Verification</Text>
+                  <Text
+                    style={{
+                      color: listing.verified ? "#30d158" : verif?.status === "rejected" ? "#ff453a" : "#ff9f0a",
+                      marginTop: 4,
+                    }}
+                  >
+                    {listing.verified
+                      ? "Fully verified ✅"
+                      : verif?.status === "rejected"
+                      ? "Rejected. Please contact TaskMate support."
+                      : "Under review by the TaskMate admin"}
+                  </Text>
+                  <View style={{ flexDirection: "row", marginTop: 10 }}>
+                    {proofImage("nrcFront")}
+                    {proofImage("nrcBack", true)}
+                  </View>
+                  <View style={{ flexDirection: "row", marginTop: 6 }}>
+                    {proofImage("selfieFront")}
+                    {proofImage("selfieLeft")}
+                    {proofImage("selfieRight", true)}
+                  </View>
+                  <Text style={{ color: subtext, marginTop: 8 }}>
+                    Only you and the TaskMate admin can see these photos.
+                  </Text>
+                </View>
               )}
+
+              <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>My work</Text>
+              <Text style={{ color: subtext, marginBottom: 10 }}>
+                Show customers jobs you have finished. Press and hold a photo to remove it.
+              </Text>
+              <TextInput
+                value={caption}
+                onChangeText={setCaption}
+                placeholder="Caption (optional), e.g. Fixed a kitchen sink"
+                placeholderTextColor={subtext}
+                style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12 }}
+              />
+              <TouchableOpacity
+                onPress={addJobPhoto}
+                disabled={uploading}
+                style={{
+                  backgroundColor: uploading ? "#6aa9f5" : "#0a7cff",
+                  padding: 12,
+                  borderRadius: 10,
+                  alignItems: "center",
+                  marginTop: 10,
+                }}
+              >
+                <Text style={{ color: "#ffffff", fontWeight: "bold" }}>
+                  {uploading ? "Uploading..." : "+ Add a job photo"}
+                </Text>
+              </TouchableOpacity>
+
+              {portfolio.length > 0 && (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+                  {portfolio.map((p) => (
+                    <TouchableOpacity key={p.id} onLongPress={() => removeJobPhoto(p)} style={{ marginRight: 10, width: 160 }}>
+                      <Image source={{ uri: p.image_url }} style={{ width: 160, height: 120, borderRadius: 10, backgroundColor: card }} />
+                      {p.caption ? (
+                        <Text style={{ color: subtext, marginTop: 4 }} numberOfLines={2}>
+                          {p.caption}
+                        </Text>
+                      ) : null}
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              )}
+
+              <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24 }}>Requests</Text>
+              <Text style={{ color: subtext }}>Pull down to refresh. Keep this app open while you are on the way.</Text>
             </View>
-          );
-        }}
-      />
+          }
+          ListEmptyComponent={
+            <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>No requests yet</Text>
+          }
+          renderItem={({ item }) => {
+            const km =
+              item.customer_lat != null && item.customer_lng != null
+                ? distanceKm(listing.lat, listing.lng, item.customer_lat, item.customer_lng).toFixed(1)
+                : null;
+            const info = statusInfo(item.status);
+            return (
+              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
+                  <Avatar url={item.customer_avatar_url} name={item.customer_name} size={40} />
+                  <Text style={{ color: text, fontWeight: "bold", fontSize: 16, marginLeft: 10, flex: 1 }}>
+                    {item.customer_name || "Customer"}
+                  </Text>
+                  <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
+                </View>
+                <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
+                <Text style={{ color: subtext, marginTop: 8 }}>
+                  {item.agreed_price != null ? `Agreed price: K${Number(item.agreed_price)} · ` : ""}
+                  {km ? `${km} km from your listing · ` : ""}
+                  {new Date(item.created_at).toLocaleString()}
+                </Text>
+
+                {item.status === "pending" && (
+                  <View style={{ flexDirection: "row", marginTop: 12 }}>
+                    <TouchableOpacity
+                      onPress={() => answer(item.id, "accepted")}
+                      style={{ flex: 1, backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginRight: 8 }}
+                    >
+                      <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Accept</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => answer(item.id, "declined")}
+                      style={{ flex: 1, backgroundColor: "#ff453a", padding: 12, borderRadius: 10, alignItems: "center" }}
+                    >
+                      <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Decline</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {item.status === "accepted" && (
+                  <TouchableOpacity
+                    onPress={() => answer(item.id, "on_the_way")}
+                    style={{ backgroundColor: "#0a7cff", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
+                  >
+                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>I'm on my way</Text>
+                  </TouchableOpacity>
+                )}
+
+                {item.status === "on_the_way" && (
+                  <View style={{ marginTop: 12 }}>
+                    <Text style={{ color: subtext, marginBottom: 8 }}>Sharing your live location with this customer</Text>
+                    <TouchableOpacity
+                      onPress={() => answer(item.id, "arrived")}
+                      style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center" }}
+                    >
+                      <Text style={{ color: "#ffffff", fontWeight: "bold" }}>I've arrived</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {item.status === "arrived" && (
+                  <TouchableOpacity
+                    onPress={() => answer(item.id, "completed")}
+                    style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
+                  >
+                    <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Mark job as done</Text>
+                  </TouchableOpacity>
+                )}
+
+                {CHAT_VISIBLE.includes(item.status) && (
+                  <TouchableOpacity
+                    onPress={() => setChat({ requestId: item.id, title: item.customer_name || "Customer" })}
+                    style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+                  >
+                    <Text style={{ color: text, fontWeight: "bold" }}>
+                      {item.status === "completed" ? "💬 View chat history" : "💬 Chat"}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            );
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -1618,7 +2419,7 @@ function MyRequests({
     if (showSpinner) setRefreshing(true);
     const { data, error: err } = await supabase
       .from("requests")
-      .select("id, pro_id, message, status, created_at, pros(name, trade, specialty, avatar_url), reviews(id)")
+      .select("id, pro_id, message, agreed_price, status, created_at, pros(name, trade, specialty, avatar_url), reviews(id)")
       .order("created_at", { ascending: false });
     if (err) {
       setError(err.message);
@@ -1675,7 +2476,10 @@ function MyRequests({
               <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
             </View>
             <Text style={{ color: text, marginTop: 8 }}>{item.message || "No description"}</Text>
-            <Text style={{ color: subtext, marginTop: 8 }}>{new Date(item.created_at).toLocaleString()}</Text>
+            <Text style={{ color: subtext, marginTop: 8 }}>
+              {item.agreed_price != null ? `Agreed price: K${Number(item.agreed_price)} · ` : ""}
+              {new Date(item.created_at).toLocaleString()}
+            </Text>
 
             {canTrack && (
               <TouchableOpacity
@@ -1729,7 +2533,7 @@ function CustomerHome({
 }) {
   const { bg, text, subtext, card } = useTheme();
 
-  const [tab, setTab] = useState<"find" | "requests">("find");
+  const [tab, setTab] = useState<"find" | "tasks" | "requests">("find");
   const [tracking, setTracking] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
   const [chatting, setChatting] = useState<ChatTarget | null>(null);
@@ -1994,7 +2798,7 @@ function CustomerHome({
       </Text>
 
       <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 12 }}>
-        {(["find", "requests"] as const).map((t) => (
+        {(["find", "tasks", "requests"] as const).map((t) => (
           <TouchableOpacity
             key={t}
             onPress={() => setTab(t)}
@@ -2003,12 +2807,12 @@ function CustomerHome({
               padding: 10,
               alignItems: "center",
               borderRadius: 10,
-              marginRight: t === "find" ? 8 : 0,
+              marginRight: t === "requests" ? 0 : 8,
               backgroundColor: tab === t ? "#0a7cff" : card,
             }}
           >
             <Text style={{ color: tab === t ? "#ffffff" : text, fontWeight: "bold" }}>
-              {t === "find" ? "Find pros" : "My requests"}
+              {t === "find" ? "Find pros" : t === "tasks" ? "Tasks" : "My requests"}
             </Text>
           </TouchableOpacity>
         ))}
@@ -2016,6 +2820,8 @@ function CustomerHome({
 
       {tab === "requests" ? (
         <MyRequests onTrack={setTracking} onReview={setReviewing} onChat={setChatting} />
+      ) : tab === "tasks" ? (
+        <CustomerTasks name={name} me={me} onAccepted={() => setTab("requests")} />
       ) : (
         <>
           <TextInput
