@@ -34,6 +34,7 @@ type DbPro = {
   id: string;
   name: string;
   trade: string;
+  specialty: string | null;
   rating: number | null;
   job_rating: number | null;
   review_count: number;
@@ -54,7 +55,7 @@ type Req = {
   status: string;
   created_at: string;
 };
-type ProInfo = { name: string; trade: string; avatar_url?: string | null };
+type ProInfo = { name: string; trade: string; specialty?: string | null; avatar_url?: string | null };
 type MyReq = {
   id: string;
   pro_id: string;
@@ -84,7 +85,15 @@ type PortfolioItem = { id: string; image_url: string; caption: string | null };
 type ReviewTarget = { requestId: string; proId: string; proName: string };
 type ChatTarget = { requestId: string; title: string };
 type Msg = { id: string; sender_id: string; body: string; created_at: string };
-type Verification = { user_id: string; nrc_front_path: string; nrc_back_path: string; status: string };
+type Verification = {
+  user_id: string;
+  nrc_front_path: string;
+  nrc_back_path: string;
+  selfie_front_path: string | null;
+  selfie_left_path: string | null;
+  selfie_right_path: string | null;
+  status: string;
+};
 
 const CATEGORIES = [
   "All",
@@ -98,6 +107,9 @@ const CATEGORIES = [
   "Gadget repair",
   "Metal fabricator",
   "Woodworker",
+  "Tailor",
+  "Caterer",
+  "Other",
 ];
 
 const CHAT_OPEN = ["accepted", "on_the_way", "arrived"];
@@ -106,12 +118,21 @@ const CHAT_VISIBLE = ["accepted", "on_the_way", "arrived", "completed"];
 function mapPro(p: any): DbPro {
   return {
     ...p,
+    specialty: p.specialty ?? null,
     rating: p.rating == null ? null : Number(p.rating),
     job_rating: p.job_rating == null ? null : Number(p.job_rating),
     review_count: p.review_count ?? 0,
     avatar_url: p.avatar_url ?? null,
     verified: !!p.verified,
   };
+}
+
+function tradeLabel(p: { trade: string; specialty?: string | null }) {
+  return p.trade === "Other" && p.specialty ? `Other: ${p.specialty}` : p.trade;
+}
+
+function isComplete(v: Verification | null) {
+  return !!v && !!v.selfie_front_path && !!v.selfie_left_path && !!v.selfie_right_path;
 }
 
 function ratingText(r: number | null, count?: number) {
@@ -178,6 +199,23 @@ async function pickImage(mode: "square" | "wide" | "free") {
     allowsEditing: mode !== "free",
     aspect: mode === "square" ? [1, 1] : [4, 3],
     quality: mode === "free" ? 0.7 : 0.6,
+  });
+  if (result.canceled) return null;
+  return result.assets[0].uri;
+}
+
+// Opens the camera directly (no gallery), using the front camera
+async function takeLivePhoto() {
+  const perm = await ImagePicker.requestCameraPermissionsAsync();
+  if (!perm.granted) {
+    Alert.alert("Camera needed", "Please allow camera access to take your verification photos.");
+    return null;
+  }
+  const result = await ImagePicker.launchCameraAsync({
+    mediaTypes: ["images"],
+    allowsEditing: false,
+    quality: 0.6,
+    cameraType: ImagePicker.CameraType.front,
   });
   if (result.canceled) return null;
   return result.assets[0].uri;
@@ -250,8 +288,9 @@ function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
     .addTo(map).bindPopup('You are here');
   function openPro(id) { window.ReactNativeWebView.postMessage(String(id)); }
   pros.forEach(function (p) {
+    var label = (p.trade === 'Other' && p.specialty) ? p.specialty : p.trade;
     L.marker([p.lat, p.lng]).addTo(map).bindPopup(
-      '<b>' + p.name + (p.verified ? ' ✅' : '') + '</b><br>' + p.trade + ' · ' + p.km.toFixed(1) + ' km<br>' +
+      '<b>' + p.name + (p.verified ? ' ✅' : '') + '</b><br>' + label + ' · ' + p.km.toFixed(1) + ' km<br>' +
       '<button data-id="' + p.id + '" onclick="openPro(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View profile</button>'
     );
   });
@@ -653,77 +692,166 @@ function ChatScreen({
   );
 }
 
-function NrcUpload({ userId, onDone }: { userId: string; onDone: (v: Verification) => void }) {
-  const { text, subtext, card } = useTheme();
-  const [front, setFront] = useState<string | null>(null);
-  const [back, setBack] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function choose(side: "front" | "back") {
-    const uri = await pickImage("free");
-    if (!uri) return;
-    if (side === "front") setFront(uri);
-    else setBack(uri);
-  }
-
-  async function submit() {
-    if (!front || !back) {
-      Alert.alert("Both sides needed", "Please add a photo of the front and the back of your NRC.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const frontPath = `${userId}/front.jpg`;
-      const backPath = `${userId}/back.jpg`;
-      await uploadFile("nrc", frontPath, front);
-      await uploadFile("nrc", backPath, back);
-      const { data, error } = await supabase
-        .from("pro_verifications")
-        .insert({ user_id: userId, nrc_front_path: frontPath, nrc_back_path: backPath })
-        .select()
-        .single();
-      if (error) throw error;
-      onDone(data as Verification);
-    } catch (e: any) {
-      Alert.alert("Could not submit your NRC", e.message ?? "Something went wrong");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const slot = (label: string, uri: string | null, side: "front" | "back") => (
+function PhotoSlot({
+  label,
+  uri,
+  onPress,
+  last,
+}: {
+  label: string;
+  uri: string | null;
+  onPress: () => void;
+  last?: boolean;
+}) {
+  const { bg, card } = useTheme();
+  return (
     <TouchableOpacity
-      onPress={() => choose(side)}
+      onPress={onPress}
       style={{
         flex: 1,
         height: 110,
-        backgroundColor: card,
+        backgroundColor: bg === "#000000" ? "#2c2c2e" : "#e5e5ea",
         borderRadius: 10,
         alignItems: "center",
         justifyContent: "center",
-        marginRight: side === "front" ? 8 : 0,
+        marginRight: last ? 0 : 8,
         overflow: "hidden",
+        padding: 4,
       }}
     >
       {uri ? (
         <Image source={{ uri }} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
       ) : (
-        <Text style={{ color: "#0a7cff", fontWeight: "bold" }}>+ {label}</Text>
+        <Text style={{ color: "#0a7cff", fontWeight: "bold", textAlign: "center" }}>{label}</Text>
       )}
     </TouchableOpacity>
   );
+}
+
+function VerificationUpload({
+  userId,
+  existing,
+  onDone,
+}: {
+  userId: string;
+  existing: Verification | null;
+  onDone: (v: Verification) => void;
+}) {
+  const { text, subtext, card } = useTheme();
+  const [nrcFront, setNrcFront] = useState<string | null>(null);
+  const [nrcBack, setNrcBack] = useState<string | null>(null);
+  const [selfieFront, setSelfieFront] = useState<string | null>(null);
+  const [selfieLeft, setSelfieLeft] = useState<string | null>(null);
+  const [selfieRight, setSelfieRight] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const needNrc = !existing;
+
+  async function chooseNrc(side: "front" | "back") {
+    const uri = await pickImage("free");
+    if (!uri) return;
+    if (side === "front") setNrcFront(uri);
+    else setNrcBack(uri);
+  }
+
+  async function snap(which: "front" | "left" | "right") {
+    const uri = await takeLivePhoto();
+    if (!uri) return;
+    if (which === "front") setSelfieFront(uri);
+    else if (which === "left") setSelfieLeft(uri);
+    else setSelfieRight(uri);
+  }
+
+  async function submit() {
+    if (needNrc && (!nrcFront || !nrcBack)) {
+      Alert.alert("Both sides needed", "Please add a photo of the front and the back of your NRC.");
+      return;
+    }
+    if (!selfieFront || !selfieLeft || !selfieRight) {
+      Alert.alert("Three live photos needed", "Please take a front, a left and a right photo of your face.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const paths = {
+        front: `${userId}/selfie_front.jpg`,
+        left: `${userId}/selfie_left.jpg`,
+        right: `${userId}/selfie_right.jpg`,
+      };
+      await uploadFile("nrc", paths.front, selfieFront);
+      await uploadFile("nrc", paths.left, selfieLeft);
+      await uploadFile("nrc", paths.right, selfieRight);
+
+      if (needNrc && nrcFront && nrcBack) {
+        const nrcFrontPath = `${userId}/front.jpg`;
+        const nrcBackPath = `${userId}/back.jpg`;
+        await uploadFile("nrc", nrcFrontPath, nrcFront);
+        await uploadFile("nrc", nrcBackPath, nrcBack);
+        const { data, error } = await supabase
+          .from("pro_verifications")
+          .insert({
+            user_id: userId,
+            nrc_front_path: nrcFrontPath,
+            nrc_back_path: nrcBackPath,
+            selfie_front_path: paths.front,
+            selfie_left_path: paths.left,
+            selfie_right_path: paths.right,
+          })
+          .select()
+          .single();
+        if (error) throw error;
+        onDone(data as Verification);
+      } else {
+        const { data, error } = await supabase
+          .from("pro_verifications")
+          .update({
+            selfie_front_path: paths.front,
+            selfie_left_path: paths.left,
+            selfie_right_path: paths.right,
+          })
+          .eq("user_id", userId)
+          .select()
+          .single();
+        if (error) throw error;
+        onDone(data as Verification);
+      }
+    } catch (e: any) {
+      Alert.alert("Could not submit", e.message ?? "Something went wrong");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
       <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>Verify your identity</Text>
       <Text style={{ color: subtext, marginTop: 4, marginBottom: 12 }}>
-        Add clear photos of the front and back of your NRC. They are stored privately and can only be seen by you and
-        the TaskMate admin.
+        These photos are stored privately and can only be seen by you and the TaskMate admin.
+      </Text>
+
+      {needNrc ? (
+        <>
+          <Text style={{ color: text, fontWeight: "bold", marginBottom: 6 }}>1. Your NRC</Text>
+          <View style={{ flexDirection: "row" }}>
+            <PhotoSlot label="+ Front of NRC" uri={nrcFront} onPress={() => chooseNrc("front")} />
+            <PhotoSlot label="+ Back of NRC" uri={nrcBack} onPress={() => chooseNrc("back")} last />
+          </View>
+        </>
+      ) : null}
+
+      <Text style={{ color: text, fontWeight: "bold", marginTop: needNrc ? 16 : 0, marginBottom: 4 }}>
+        {needNrc ? "2. Live photos of your face" : "Live photos of your face"}
+      </Text>
+      <Text style={{ color: subtext, marginBottom: 6 }}>
+        Take each photo with the camera now. Use good light, no hat or sunglasses. Face the camera, then turn your head to
+        the left, then to the right.
       </Text>
       <View style={{ flexDirection: "row" }}>
-        {slot("Front of NRC", front, "front")}
-        {slot("Back of NRC", back, "back")}
+        <PhotoSlot label="📷 Facing front" uri={selfieFront} onPress={() => snap("front")} />
+        <PhotoSlot label="📷 Turn left" uri={selfieLeft} onPress={() => snap("left")} />
+        <PhotoSlot label="📷 Turn right" uri={selfieRight} onPress={() => snap("right")} last />
       </View>
+
       <TouchableOpacity
         onPress={submit}
         disabled={busy}
@@ -732,10 +860,10 @@ function NrcUpload({ userId, onDone }: { userId: string; onDone: (v: Verificatio
           padding: 14,
           borderRadius: 10,
           alignItems: "center",
-          marginTop: 12,
+          marginTop: 14,
         }}
       >
-        <Text style={{ color: "#ffffff", fontWeight: "bold" }}>{busy ? "Uploading..." : "Submit NRC"}</Text>
+        <Text style={{ color: "#ffffff", fontWeight: "bold" }}>{busy ? "Uploading..." : "Submit for verification"}</Text>
       </TouchableOpacity>
     </View>
   );
@@ -746,6 +874,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [listing, setListing] = useState<DbPro | null>(null);
   const [loading, setLoading] = useState(true);
   const [trade, setTrade] = useState("Plumber");
+  const [specialty, setSpecialty] = useState("");
   const [saving, setSaving] = useState(false);
   const [requests, setRequests] = useState<Req[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -753,7 +882,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [caption, setCaption] = useState("");
   const [uploading, setUploading] = useState(false);
   const [verif, setVerif] = useState<Verification | null>(null);
-  const [nrcUrls, setNrcUrls] = useState<{ front: string | null; back: string | null } | null>(null);
+  const [proofUrls, setProofUrls] = useState<Record<string, string>>({});
   const [chat, setChat] = useState<ChatTarget | null>(null);
 
   async function loadRequests(proId: string) {
@@ -792,20 +921,31 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     })();
   }, [userId]);
 
-  // Let the owner see their own NRC photos (private, short-lived links)
+  // Let the owner see their own verification photos (private, short-lived links)
   useEffect(() => {
     if (!verif) {
-      setNrcUrls(null);
+      setProofUrls({});
       return;
     }
+    const entries: [string, string | null][] = [
+      ["nrcFront", verif.nrc_front_path],
+      ["nrcBack", verif.nrc_back_path],
+      ["selfieFront", verif.selfie_front_path],
+      ["selfieLeft", verif.selfie_left_path],
+      ["selfieRight", verif.selfie_right_path],
+    ];
     (async () => {
-      const [f, b] = await Promise.all([
-        supabase.storage.from("nrc").createSignedUrl(verif.nrc_front_path, 3600),
-        supabase.storage.from("nrc").createSignedUrl(verif.nrc_back_path, 3600),
-      ]);
-      setNrcUrls({ front: f.data?.signedUrl ?? null, back: b.data?.signedUrl ?? null });
+      const out: Record<string, string> = {};
+      await Promise.all(
+        entries.map(async ([key, path]) => {
+          if (!path) return;
+          const { data } = await supabase.storage.from("nrc").createSignedUrl(path, 3600);
+          if (data?.signedUrl) out[key] = data.signedUrl;
+        })
+      );
+      setProofUrls(out);
     })();
-  }, [verif?.nrc_front_path]);
+  }, [verif?.nrc_front_path, verif?.selfie_front_path, verif?.selfie_left_path, verif?.selfie_right_path]);
 
   // While a trip is active, share this phone's location every few seconds
   const activeId = requests.find((r) => r.status === "on_the_way")?.id;
@@ -839,6 +979,10 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   }, [activeId]);
 
   async function createListing() {
+    if (trade === "Other" && !specialty.trim()) {
+      Alert.alert("Tell us what you do", "Please type what kind of work you do, for example 'DJ' or 'Welder'.");
+      return;
+    }
     setSaving(true);
     const { status } = await Location.requestForegroundPermissionsAsync();
     if (status !== "granted") {
@@ -849,7 +993,15 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     const pos = await Location.getCurrentPositionAsync({});
     const { data, error } = await supabase
       .from("pros")
-      .insert({ user_id: userId, name, trade, rating: null, lat: pos.coords.latitude, lng: pos.coords.longitude })
+      .insert({
+        user_id: userId,
+        name,
+        trade,
+        specialty: trade === "Other" ? specialty.trim() : null,
+        rating: null,
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+      })
       .select()
       .single();
     setSaving(false);
@@ -934,6 +1086,16 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     </View>
   );
 
+  const proofImage = (key: string, last?: boolean) =>
+    proofUrls[key] ? (
+      <Image
+        source={{ uri: proofUrls[key] }}
+        style={{ flex: 1, height: 80, borderRadius: 8, marginRight: last ? 0 : 6, backgroundColor: card }}
+      />
+    ) : (
+      <View style={{ flex: 1, height: 80, marginRight: last ? 0 : 6 }} />
+    );
+
   if (chat) {
     return <ChatScreen target={chat} userId={userId} onBack={() => setChat(null)} />;
   }
@@ -952,18 +1114,19 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
       <ScrollView
         style={{ flex: 1, backgroundColor: bg }}
         contentContainerStyle={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
       >
         {header}
         <Text style={{ color: subtext, marginBottom: 8 }}>Welcome, {name}</Text>
 
-        {!verif ? (
-          <NrcUpload userId={userId} onDone={setVerif} />
+        {!isComplete(verif) ? (
+          <VerificationUpload userId={userId} existing={verif} onDone={setVerif} />
         ) : (
           <>
             <View style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginTop: 12 }}>
-              <Text style={{ color: "#30d158", fontWeight: "bold" }}>✅ NRC submitted</Text>
+              <Text style={{ color: "#30d158", fontWeight: "bold" }}>✅ Verification photos submitted</Text>
               <Text style={{ color: subtext, marginTop: 4 }}>
-                The TaskMate admin will review it. You can set up your listing now.
+                The TaskMate admin will review them. You can set up your listing now.
               </Text>
             </View>
 
@@ -992,6 +1155,17 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                 </TouchableOpacity>
               ))}
             </View>
+
+            {trade === "Other" && (
+              <TextInput
+                value={specialty}
+                onChangeText={setSpecialty}
+                placeholder="What do you do? e.g. DJ, Welder, Event decorator"
+                placeholderTextColor={subtext}
+                maxLength={40}
+                style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12, marginTop: 4 }}
+              />
+            )}
 
             <TouchableOpacity
               onPress={createListing}
@@ -1048,7 +1222,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                   {listing.verified ? " ✅" : ""}
                 </Text>
                 <Text style={{ color: subtext }}>
-                  {listing.trade} · {ratingText(listing.rating, listing.review_count)}
+                  {tradeLabel(listing)} · {ratingText(listing.rating, listing.review_count)}
                 </Text>
                 {listing.job_rating ? (
                   <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text>
@@ -1057,34 +1231,35 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
               </View>
             </View>
 
-            {!verif ? (
-              <NrcUpload userId={userId} onDone={setVerif} />
+            {!isComplete(verif) ? (
+              <VerificationUpload userId={userId} existing={verif} onDone={setVerif} />
             ) : (
               <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
                 <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Verification</Text>
                 <Text
                   style={{
-                    color: listing.verified ? "#30d158" : verif.status === "rejected" ? "#ff453a" : "#ff9f0a",
+                    color: listing.verified ? "#30d158" : verif?.status === "rejected" ? "#ff453a" : "#ff9f0a",
                     marginTop: 4,
                   }}
                 >
                   {listing.verified
-                    ? "Verified ✅"
-                    : verif.status === "rejected"
+                    ? "Fully verified ✅"
+                    : verif?.status === "rejected"
                     ? "Rejected. Please contact TaskMate support."
                     : "Under review by the TaskMate admin"}
                 </Text>
-                {nrcUrls ? (
-                  <View style={{ flexDirection: "row", marginTop: 10 }}>
-                    {nrcUrls.front ? (
-                      <Image source={{ uri: nrcUrls.front }} style={{ flex: 1, height: 90, borderRadius: 8, marginRight: 8 }} />
-                    ) : null}
-                    {nrcUrls.back ? (
-                      <Image source={{ uri: nrcUrls.back }} style={{ flex: 1, height: 90, borderRadius: 8 }} />
-                    ) : null}
-                  </View>
-                ) : null}
-                <Text style={{ color: subtext, marginTop: 8 }}>Only you and the TaskMate admin can see these photos.</Text>
+                <View style={{ flexDirection: "row", marginTop: 10 }}>
+                  {proofImage("nrcFront")}
+                  {proofImage("nrcBack", true)}
+                </View>
+                <View style={{ flexDirection: "row", marginTop: 6 }}>
+                  {proofImage("selfieFront")}
+                  {proofImage("selfieLeft")}
+                  {proofImage("selfieRight", true)}
+                </View>
+                <Text style={{ color: subtext, marginTop: 8 }}>
+                  Only you and the TaskMate admin can see these photos.
+                </Text>
               </View>
             )}
 
@@ -1233,7 +1408,7 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
   async function load() {
     const { data, error: err } = await supabase
       .from("requests")
-      .select("status, customer_lat, customer_lng, pro_lat, pro_lng, pros(name, trade, avatar_url)")
+      .select("status, customer_lat, customer_lng, pro_lat, pro_lng, pros(name, trade, specialty, avatar_url)")
       .eq("id", requestId)
       .single();
     if (err) {
@@ -1297,7 +1472,7 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
         <Avatar url={pro?.avatar_url} name={pro?.name} size={52} />
         <View style={{ marginLeft: 12, flex: 1 }}>
           <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>{pro?.name ?? "Your pro"}</Text>
-          {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
+          {pro?.trade ? <Text style={{ color: subtext }}>{tradeLabel(pro)}</Text> : null}
           <Text style={{ color: text, marginTop: 6 }}>{line}</Text>
         </View>
       </View>
@@ -1443,7 +1618,7 @@ function MyRequests({
     if (showSpinner) setRefreshing(true);
     const { data, error: err } = await supabase
       .from("requests")
-      .select("id, pro_id, message, status, created_at, pros(name, trade, avatar_url), reviews(id)")
+      .select("id, pro_id, message, status, created_at, pros(name, trade, specialty, avatar_url), reviews(id)")
       .order("created_at", { ascending: false });
     if (err) {
       setError(err.message);
@@ -1495,7 +1670,7 @@ function MyRequests({
               <Avatar url={pro?.avatar_url} name={pro?.name} size={44} />
               <View style={{ marginLeft: 10, flex: 1 }}>
                 <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{pro?.name ?? "Pro"}</Text>
-                {pro?.trade ? <Text style={{ color: subtext }}>{pro.trade}</Text> : null}
+                {pro?.trade ? <Text style={{ color: subtext }}>{tradeLabel(pro)}</Text> : null}
               </View>
               <Text style={{ color: info.color, fontWeight: "bold" }}>{info.label}</Text>
             </View>
@@ -1708,7 +1883,7 @@ function CustomerHome({
               {selected.verified ? " ✅" : ""}
             </Text>
             <Text style={{ color: subtext, fontSize: 16 }}>
-              {selected.trade} · {ratingText(selected.rating, selected.review_count)}
+              {tradeLabel(selected)} · {ratingText(selected.rating, selected.review_count)}
             </Text>
             {selected.job_rating ? <Text style={{ color: subtext }}>🔧 Job quality {selected.job_rating}</Text> : null}
             {selected.verified ? <Text style={{ color: "#30d158" }}>Verified by TaskMate</Text> : null}
@@ -1749,7 +1924,7 @@ function CustomerHome({
           }}
         >
           <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
-            {sending ? "Sending..." : `Request ${selected.trade}`}
+            {sending ? "Sending..." : `Request ${selected.trade === "Other" ? "this pro" : selected.trade}`}
           </Text>
         </TouchableOpacity>
 
@@ -1934,7 +2109,7 @@ function CustomerHome({
                       {item.verified ? " ✅" : ""}
                     </Text>
                     <Text style={{ color: subtext }}>
-                      {item.trade} · {ratingText(item.rating, item.review_count)}
+                      {tradeLabel(item)} · {ratingText(item.rating, item.review_count)}
                     </Text>
                     <Text style={{ color: text, marginTop: 4 }}>
                       {item.km.toFixed(1)} km away · about {item.mins} min
