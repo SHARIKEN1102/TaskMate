@@ -19,6 +19,7 @@ import {
   useColorScheme,
 } from "react-native";
 import { WebView } from "react-native-webview";
+import AdminPanel from "../components/AdminPanel";
 
 const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
 const SUPABASE_KEY = "sb_publishable__hs5cjRg1XbGl2auJQWMfg_VY2M0thO";
@@ -43,9 +44,16 @@ type DbPro = {
   lng: number;
   avatar_url: string | null;
   verified: boolean;
+  service_radius_km: number;
 };
 type Pro = DbPro & { km: number; mins: number };
-type Profile = { full_name: string | null; role: string; avatar_url: string | null; phone: string | null };
+type Profile = {
+  full_name: string | null;
+  role: string;
+  avatar_url: string | null;
+  phone: string | null;
+  suspended: boolean;
+};
 type Req = {
   id: string;
   message: string | null;
@@ -167,6 +175,8 @@ const CATEGORIES = [
   "Other",
 ];
 
+const RADIUS_OPTIONS = [5, 10, 25, 50];
+
 const CHAT_OPEN = ["accepted", "on_the_way", "arrived"];
 const CHAT_VISIBLE = ["accepted", "on_the_way", "arrived", "completed"];
 const CANCELLABLE = ["pending", "accepted", "on_the_way"];
@@ -180,6 +190,7 @@ function mapPro(p: any): DbPro {
     review_count: p.review_count ?? 0,
     avatar_url: p.avatar_url ?? null,
     verified: !!p.verified,
+    service_radius_km: p.service_radius_km ?? 5,
   };
 }
 
@@ -800,6 +811,24 @@ function PhoneScreen({ userId, onSaved }: { userId: string; onSaved: (phone: str
   );
 }
 
+function SuspendedScreen() {
+  const { bg, text, subtext } = useTheme();
+  return (
+    <View style={{ flex: 1, backgroundColor: bg, justifyContent: "center", padding: 24 }}>
+      <Text style={{ color: text, fontSize: 26, fontWeight: "bold" }}>Account suspended</Text>
+      <Text style={{ color: subtext, marginTop: 10 }}>
+        This account has been suspended by TaskMate. If you think this is a mistake, please contact TaskMate support.
+      </Text>
+      <TouchableOpacity
+        onPress={() => supabase.auth.signOut()}
+        style={{ backgroundColor: "#0a7cff", padding: 14, borderRadius: 12, alignItems: "center", marginTop: 24 }}
+      >
+        <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Log out</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 // ---------- Chat ----------
 
 function ChatScreen({
@@ -1341,7 +1370,7 @@ function BroadcastForm({
         Ask all {category} pros near you
       </Text>
       <Text style={{ color: subtext, marginTop: 6, marginBottom: 16 }}>
-        The nearest {category} pros are alerted at once. Whoever is available can respond, and you choose who to hire.
+        The nearest {category} pros whose service area covers you are alerted at once. Whoever is available can respond, and you choose who to hire.
       </Text>
 
       <TextInput
@@ -1838,7 +1867,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
   async function load(showSpinner: boolean) {
     if (showSpinner) setRefreshing(true);
     const [t, o] = await Promise.all([
-      supabase.from("tasks").select("*").eq("status", "open").order("created_at", { ascending: false }).limit(50),
+      supabase.from("tasks").select("*").eq("status", "open").order("created_at", { ascending: false }).limit(100),
       supabase
         .from("task_offers")
         .select("id, task_id, price, note, status, created_at, tasks(title, category, status)")
@@ -1862,12 +1891,14 @@ function ProTasks({ listing }: { listing: DbPro }) {
 
   const offeredIds = new Set(offers.map((o) => o.task_id));
 
+  // Only tasks inside this pro's service area
   const visible = (tasks ?? [])
     .filter((t) => !onlyMine || listing.trade === "Other" || t.category === listing.trade)
     .map((t) => ({
       task: t,
       km: t.lat != null && t.lng != null ? distanceKm(listing.lat, listing.lng, t.lat, t.lng) : null,
     }))
+    .filter((v) => v.km == null || v.km <= listing.service_radius_km)
     .sort((a, b) => (a.km ?? 9999) - (b.km ?? 9999));
 
   if (openTask) {
@@ -1917,8 +1948,11 @@ function ProTasks({ listing }: { listing: DbPro }) {
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
           ListHeaderComponent={
             <View style={{ marginBottom: 10 }}>
+              <Text style={{ color: subtext }}>
+                Showing tasks within {listing.service_radius_km} km of your listing. You can change your service area on your Dashboard.
+              </Text>
               {listing.trade !== "Other" && (
-                <TouchableOpacity onPress={() => setOnlyMine(!onlyMine)}>
+                <TouchableOpacity onPress={() => setOnlyMine(!onlyMine)} style={{ marginTop: 6 }}>
                   <Text style={{ color: "#0a7cff" }}>
                     {onlyMine ? `Showing ${listing.trade} tasks only. Tap to show all` : "Showing all tasks. Tap to show only mine"}
                   </Text>
@@ -1929,7 +1963,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
           }
           ListEmptyComponent={
             <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>
-              {tasks ? "No open tasks right now. Pull down to refresh." : "Loading..."}
+              {tasks ? "No open tasks in your service area right now. Pull down to refresh." : "Loading..."}
             </Text>
           }
           renderItem={({ item }) => (
@@ -2162,6 +2196,16 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     setListing(mapPro(data));
   }
 
+  async function changeRadius(km: number) {
+    if (!listing || listing.service_radius_km === km) return;
+    const { error } = await supabase.from("pros").update({ service_radius_km: km }).eq("id", listing.id);
+    if (error) {
+      Alert.alert("Could not change service area", error.message);
+      return;
+    }
+    setListing({ ...listing, service_radius_km: km });
+  }
+
   async function changeAvatar() {
     if (!listing) return;
     try {
@@ -2299,7 +2343,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
               Set up your listing
             </Text>
             <Text style={{ color: subtext, marginBottom: 14 }}>
-              Choose your trade. Your current location will be used so customers can find you on the map.
+              Choose your trade. Your current location will be used so customers can find you on the map. Your service area starts at 5 km and you can change it later.
             </Text>
 
             <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
@@ -2419,6 +2463,30 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                     <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text>
                   ) : null}
                   <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
+                </View>
+              </View>
+
+              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Service area</Text>
+                <Text style={{ color: subtext, marginTop: 2, marginBottom: 10 }}>
+                  Customers farther than this will not see you, and you will only get tasks and alerts inside it.
+                </Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+                  {RADIUS_OPTIONS.map((km) => (
+                    <TouchableOpacity
+                      key={km}
+                      onPress={() => changeRadius(km)}
+                      style={{
+                        paddingHorizontal: 16,
+                        paddingVertical: 8,
+                        borderRadius: 20,
+                        marginRight: 8,
+                        backgroundColor: listing.service_radius_km === km ? "#0a7cff" : bg === "#000000" ? "#2c2c2e" : "#e5e5ea",
+                      }}
+                    >
+                      <Text style={{ color: listing.service_radius_km === km ? "#ffffff" : text }}>{km} km</Text>
+                    </TouchableOpacity>
+                  ))}
                 </View>
               </View>
 
@@ -2962,6 +3030,7 @@ function CustomerHome({
   const [broadcasting, setBroadcasting] = useState<string | null>(null);
   const [showAlerts, setShowAlerts] = useState(false);
   const [category, setCategory] = useState("All");
+  const [maxKm, setMaxKm] = useState(5);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Pro | null>(null);
   const [reviews, setReviews] = useState<ReviewRow[]>([]);
@@ -3033,13 +3102,15 @@ function CustomerHome({
           .sort((a, b) => a.km - b.km)
       : [];
 
+  // A pro shows up only if you are inside their service area and inside your chosen distance
   const results = pros.filter(
     (p) =>
       (category === "All" || p.trade === category) &&
-      p.name.toLowerCase().includes(search.toLowerCase())
+      p.name.toLowerCase().includes(search.toLowerCase()) &&
+      p.km <= Math.min(maxKm, p.service_radius_km)
   );
 
-  const mapHtml = useMemo(() => (me ? buildMapHtml(me, results) : ""), [me, dbPros, category, search]);
+  const mapHtml = useMemo(() => (me ? buildMapHtml(me, results) : ""), [me, dbPros, category, search, maxKm]);
 
   function openAlert(a: AlertRow) {
     dismissBanner();
@@ -3159,6 +3230,7 @@ function CustomerHome({
         <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 20 }}>
           <Text style={{ color: text }}>{selected.km.toFixed(1)} km away</Text>
           <Text style={{ color: text, marginTop: 4 }}>Arrives in about {selected.mins} min</Text>
+          <Text style={{ color: subtext, marginTop: 4 }}>Serves customers within {selected.service_radius_km} km</Text>
         </View>
 
         <Text style={{ color: text, fontWeight: "bold", marginTop: 24, marginBottom: 8 }}>Describe the job</Text>
@@ -3326,6 +3398,25 @@ function CustomerHome({
             </ScrollView>
           </View>
 
+          <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 16, marginBottom: 10 }}>
+            <Text style={{ color: subtext, marginRight: 10 }}>Within</Text>
+            {RADIUS_OPTIONS.map((km) => (
+              <TouchableOpacity
+                key={km}
+                onPress={() => setMaxKm(km)}
+                style={{
+                  paddingHorizontal: 14,
+                  paddingVertical: 6,
+                  borderRadius: 16,
+                  marginRight: 8,
+                  backgroundColor: maxKm === km ? "#0a7cff" : card,
+                }}
+              >
+                <Text style={{ color: maxKm === km ? "#ffffff" : text }}>{km} km</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
           {category !== "All" && (
             <TouchableOpacity
               onPress={() => setBroadcasting(category)}
@@ -3384,7 +3475,11 @@ function CustomerHome({
             <FlatList
               data={results}
               keyExtractor={(item) => item.id}
-              ListEmptyComponent={<Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>No pros found</Text>}
+              ListEmptyComponent={
+                <Text style={{ color: subtext, textAlign: "center", marginTop: 40, marginHorizontal: 24 }}>
+                  No pros within {maxKm} km. Try a wider distance. Pros only appear when you are inside their service area.
+                </Text>
+              }
               renderItem={({ item }) => (
                 <TouchableOpacity
                   onPress={() => setSelected(item)}
@@ -3428,6 +3523,8 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminMode, setAdminMode] = useState(true);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -3441,16 +3538,19 @@ export default function App() {
   useEffect(() => {
     if (!session) {
       setProfile(null);
+      setIsAdmin(false);
+      setAdminMode(true);
       return;
     }
     (async () => {
       const { data } = await supabase
         .from("profiles")
-        .select("full_name, role, avatar_url, phone")
+        .select("full_name, role, avatar_url, phone, suspended")
         .eq("id", session.user.id)
         .single();
-      setProfile(data ?? { full_name: null, role: "customer", avatar_url: null, phone: null });
+      setProfile(data ?? { full_name: null, role: "customer", avatar_url: null, phone: null, suspended: false });
     })();
+    supabase.rpc("is_admin").then(({ data }) => setIsAdmin(data === true));
   }, [session?.user.id]);
 
   if (!ready || (session && !profile)) {
@@ -3463,19 +3563,50 @@ export default function App() {
 
   if (!session || !profile) return <AuthScreen />;
 
+  if (profile.suspended && !isAdmin) return <SuspendedScreen />;
+
+  if (isAdmin && adminMode) {
+    return <AdminPanel supabase={supabase} onExit={() => setAdminMode(false)} />;
+  }
+
   if (!profile.phone) {
     return <PhoneScreen userId={session.user.id} onSaved={(phone) => setProfile({ ...profile, phone })} />;
   }
 
   const name = profile.full_name || "there";
-  return profile.role === "pro" ? (
-    <ProHome name={name} userId={session.user.id} />
-  ) : (
-    <CustomerHome
-      name={name}
-      userId={session.user.id}
-      avatarUrl={profile.avatar_url}
-      onAvatarChange={(url) => setProfile({ ...profile, avatar_url: url })}
-    />
+  const home =
+    profile.role === "pro" ? (
+      <ProHome name={name} userId={session.user.id} />
+    ) : (
+      <CustomerHome
+        name={name}
+        userId={session.user.id}
+        avatarUrl={profile.avatar_url}
+        onAvatarChange={(url) => setProfile({ ...profile, avatar_url: url })}
+      />
+    );
+
+  if (!isAdmin) return home;
+
+  return (
+    <View style={{ flex: 1 }}>
+      {home}
+      <TouchableOpacity
+        onPress={() => setAdminMode(true)}
+        style={{
+          position: "absolute",
+          top: 28,
+          left: 12,
+          zIndex: 50,
+          elevation: 50,
+          backgroundColor: "#0a7cff",
+          paddingHorizontal: 12,
+          paddingVertical: 6,
+          borderRadius: 14,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontWeight: "bold" }}>🛡 Admin</Text>
+      </TouchableOpacity>
+    </View>
   );
 }
