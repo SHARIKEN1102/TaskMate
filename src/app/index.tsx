@@ -14,6 +14,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  Vibration,
   View,
   useColorScheme,
 } from "react-native";
@@ -103,6 +104,7 @@ type Task = {
   description: string | null;
   category: string;
   budget: number | null;
+  broadcast: boolean;
   lat: number | null;
   lng: number | null;
   status: string;
@@ -122,7 +124,7 @@ type Offer = {
   id: string;
   task_id: string;
   pro_id: string;
-  price: number;
+  price: number | null;
   note: string | null;
   status: string;
   created_at: string;
@@ -131,11 +133,21 @@ type Offer = {
 type MyOffer = {
   id: string;
   task_id: string;
-  price: number;
+  price: number | null;
   note: string | null;
   status: string;
   created_at: string;
   tasks: { title: string; category: string; status: string } | { title: string; category: string; status: string }[] | null;
+};
+type AlertRow = {
+  id: string;
+  kind: string;
+  title: string;
+  body: string | null;
+  task_id: string | null;
+  request_id: string | null;
+  is_read: boolean;
+  created_at: string;
 };
 
 const CATEGORIES = [
@@ -157,6 +169,7 @@ const CATEGORIES = [
 
 const CHAT_OPEN = ["accepted", "on_the_way", "arrived"];
 const CHAT_VISIBLE = ["accepted", "on_the_way", "arrived", "completed"];
+const CANCELLABLE = ["pending", "accepted", "on_the_way"];
 
 function mapPro(p: any): DbPro {
   return {
@@ -187,6 +200,10 @@ function money(n: number | null | undefined) {
   return n == null ? "No budget set" : `K${Number(n)}`;
 }
 
+function priceText(n: number | null | undefined) {
+  return n == null ? "Available" : `K${Number(n)}`;
+}
+
 function timeAgo(iso: string) {
   const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
   if (mins < 1) return "just now";
@@ -208,6 +225,8 @@ function statusInfo(status: string) {
       return { label: "Arrived 📍", color: "#30d158" };
     case "completed":
       return { label: "Completed ✅", color: "#8e8e93" };
+    case "cancelled":
+      return { label: "Cancelled", color: "#8e8e93" };
     default:
       return { label: "Waiting for reply", color: "#ff9f0a" };
   }
@@ -321,6 +340,185 @@ function Avatar({ url, name, size = 48 }: { url?: string | null; name?: string |
   );
 }
 
+// ---------- Alerts ----------
+
+function useAlerts(userId: string) {
+  const [alerts, setAlerts] = useState<AlertRow[]>([]);
+  const [banner, setBanner] = useState<AlertRow | null>(null);
+  const seen = useRef<Set<string> | null>(null);
+
+  async function load() {
+    const { data } = await supabase
+      .from("alerts")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    const rows = (data ?? []) as AlertRow[];
+    setAlerts(rows);
+    if (seen.current === null) {
+      seen.current = new Set(rows.map((r) => r.id));
+      return;
+    }
+    const known = seen.current;
+    const fresh = rows.filter((r) => !r.is_read && !known.has(r.id));
+    rows.forEach((r) => known.add(r.id));
+    if (fresh.length > 0) {
+      Vibration.vibrate([0, 250, 120, 250]);
+      setBanner(fresh[0]);
+      setTimeout(() => setBanner(null), 6000);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 8000);
+    return () => clearInterval(timer);
+  }, [userId]);
+
+  return {
+    alerts,
+    unread: alerts.filter((a) => !a.is_read).length,
+    banner,
+    dismissBanner: () => setBanner(null),
+    reload: load,
+  };
+}
+
+function AlertBell({ unread, onPress }: { unread: number; onPress: () => void }) {
+  const { card } = useTheme();
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      style={{
+        backgroundColor: card,
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        alignItems: "center",
+        justifyContent: "center",
+        marginRight: 8,
+      }}
+    >
+      <Text style={{ fontSize: 18 }}>🔔</Text>
+      {unread > 0 ? (
+        <View
+          style={{
+            position: "absolute",
+            top: -2,
+            right: -2,
+            backgroundColor: "#ff453a",
+            borderRadius: 9,
+            minWidth: 18,
+            height: 18,
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: 4,
+          }}
+        >
+          <Text style={{ color: "#ffffff", fontSize: 11, fontWeight: "bold" }}>{unread > 9 ? "9+" : unread}</Text>
+        </View>
+      ) : null}
+    </TouchableOpacity>
+  );
+}
+
+function AlertBanner({ alert, onPress }: { alert: AlertRow; onPress: () => void }) {
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      activeOpacity={0.9}
+      style={{
+        position: "absolute",
+        top: 48,
+        left: 12,
+        right: 12,
+        zIndex: 20,
+        elevation: 20,
+        backgroundColor: "#0a7cff",
+        borderRadius: 14,
+        padding: 14,
+      }}
+    >
+      <Text style={{ color: "#ffffff", fontWeight: "bold", fontSize: 15 }}>{alert.title}</Text>
+      {alert.body ? (
+        <Text style={{ color: "#ffffff", marginTop: 2 }} numberOfLines={2}>
+          {alert.body}
+        </Text>
+      ) : null}
+    </TouchableOpacity>
+  );
+}
+
+function AlertsScreen({
+  alerts,
+  onBack,
+  onOpen,
+  onChanged,
+}: {
+  alerts: AlertRow[];
+  onBack: () => void;
+  onOpen: (a: AlertRow) => void;
+  onChanged: () => void;
+}) {
+  const { bg, text, subtext, card } = useTheme();
+
+  async function open(a: AlertRow) {
+    if (!a.is_read) {
+      await supabase.from("alerts").update({ is_read: true }).eq("id", a.id);
+      onChanged();
+    }
+    onOpen(a);
+  }
+
+  async function markAll() {
+    await supabase.from("alerts").update({ is_read: true }).eq("is_read", false);
+    onChanged();
+  }
+
+  return (
+    <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16 }}>
+        <TouchableOpacity onPress={onBack}>
+          <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={markAll}>
+          <Text style={{ color: "#0a7cff", fontSize: 16 }}>Mark all read</Text>
+        </TouchableOpacity>
+      </View>
+      <Text style={{ color: text, fontSize: 26, fontWeight: "bold", marginHorizontal: 16, marginTop: 12, marginBottom: 8 }}>
+        Alerts
+      </Text>
+      <FlatList
+        data={alerts}
+        keyExtractor={(a) => a.id}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+        ListEmptyComponent={
+          <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>No alerts yet</Text>
+        }
+        renderItem={({ item }) => (
+          <TouchableOpacity
+            onPress={() => open(item)}
+            style={{
+              backgroundColor: card,
+              padding: 14,
+              borderRadius: 12,
+              marginBottom: 10,
+              borderLeftWidth: 4,
+              borderLeftColor: item.is_read ? card : "#0a7cff",
+            }}
+          >
+            <Text style={{ color: text, fontWeight: item.is_read ? "normal" : "bold", fontSize: 16 }}>{item.title}</Text>
+            {item.body ? <Text style={{ color: subtext, marginTop: 2 }}>{item.body}</Text> : null}
+            <Text style={{ color: subtext, marginTop: 4, fontSize: 12 }}>{timeAgo(item.created_at)}</Text>
+          </TouchableOpacity>
+        )}
+      />
+    </View>
+  );
+}
+
+// ---------- Maps ----------
+
 function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
   return `<!DOCTYPE html>
 <html>
@@ -400,6 +598,8 @@ function buildTrackHtml(
 </body>
 </html>`;
 }
+
+// ---------- Auth ----------
 
 function AuthScreen() {
   const { bg, text, subtext, card } = useTheme();
@@ -600,6 +800,8 @@ function PhoneScreen({ userId, onSaved }: { userId: string; onSaved: (phone: str
   );
 }
 
+// ---------- Chat ----------
+
 function ChatScreen({
   target,
   userId,
@@ -738,15 +940,19 @@ function ChatScreen({
       ) : (
         <View style={{ backgroundColor: card, padding: 14, paddingBottom: 28 }}>
           <Text style={{ color: subtext, textAlign: "center" }}>
-            {status
-              ? "This chat is closed because the job is finished. Messages are kept for records."
-              : "Loading..."}
+            {!status
+              ? "Loading..."
+              : status === "cancelled"
+              ? "This chat is closed because the request was cancelled. Messages are kept for records."
+              : "This chat is closed because the job is finished. Messages are kept for records."}
           </Text>
         </View>
       )}
     </KeyboardAvoidingView>
   );
 }
+
+// ---------- Pro verification ----------
 
 function PhotoSlot({
   label,
@@ -925,6 +1131,8 @@ function VerificationUpload({
   );
 }
 
+// ---------- Tasks (customer) ----------
+
 function TaskForm({
   name,
   me,
@@ -988,7 +1196,7 @@ function TaskForm({
       </TouchableOpacity>
       <Text style={{ color: text, fontSize: 22, fontWeight: "bold", marginTop: 12 }}>Post a task</Text>
       <Text style={{ color: subtext, marginTop: 4, marginBottom: 14 }}>
-        Pros nearby will see it and send you offers. Only your approximate area is shown to them.
+        The nearest pros of that type will be alerted and can send you offers. Only your approximate area is shown to them.
       </Text>
 
       <TextInput
@@ -1062,6 +1270,125 @@ function TaskForm({
   );
 }
 
+function BroadcastForm({
+  category,
+  name,
+  me,
+  onDone,
+  onCancel,
+}: {
+  category: string;
+  name: string;
+  me: { lat: number; lng: number } | null;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const { bg, text, subtext, card } = useTheme();
+  const [description, setDescription] = useState("");
+  const [budget, setBudget] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (description.trim().length < 3) {
+      Alert.alert("Describe what you need", "Please tell the pros what you need done.");
+      return;
+    }
+    if (!me) {
+      Alert.alert("Location needed", "We could not find your location yet. Please try again in a moment.");
+      return;
+    }
+    let budgetValue: number | null = null;
+    if (budget.trim()) {
+      budgetValue = Number(budget.replace(/[^0-9.]/g, ""));
+      if (!isFinite(budgetValue)) {
+        Alert.alert("Check the budget", "Please enter the budget as a number, for example 150.");
+        return;
+      }
+    }
+    setBusy(true);
+    const { error } = await supabase.from("tasks").insert({
+      customer_name: name,
+      title: category === "Other" ? "Help needed" : `${category} needed`,
+      description: description.trim(),
+      category,
+      budget: budgetValue,
+      broadcast: true,
+      lat: me.lat,
+      lng: me.lng,
+    });
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not send request", error.message);
+      return;
+    }
+    Alert.alert(
+      "Request sent 📣",
+      "The nearest pros have been alerted. You will see everyone who responds under Tasks, and you can choose one."
+    );
+    onDone();
+  }
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: bg }}
+      contentContainerStyle={{ paddingTop: 60, paddingHorizontal: 16, paddingBottom: 40 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <TouchableOpacity onPress={onCancel}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+      <Text style={{ color: text, fontSize: 24, fontWeight: "bold", marginTop: 16 }}>
+        Ask all {category} pros near you
+      </Text>
+      <Text style={{ color: subtext, marginTop: 6, marginBottom: 16 }}>
+        The nearest {category} pros are alerted at once. Whoever is available can respond, and you choose who to hire.
+      </Text>
+
+      <TextInput
+        value={description}
+        onChangeText={setDescription}
+        placeholder="What do you need done?"
+        placeholderTextColor={subtext}
+        multiline
+        maxLength={1000}
+        style={{
+          backgroundColor: card,
+          color: text,
+          padding: 12,
+          borderRadius: 12,
+          minHeight: 110,
+          textAlignVertical: "top",
+          marginBottom: 10,
+        }}
+      />
+      <TextInput
+        value={budget}
+        onChangeText={setBudget}
+        placeholder="Budget in Kwacha (optional)"
+        placeholderTextColor={subtext}
+        keyboardType="numeric"
+        style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12 }}
+      />
+
+      <TouchableOpacity
+        onPress={submit}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 16,
+          borderRadius: 12,
+          alignItems: "center",
+          marginTop: 20,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+          {busy ? "Sending..." : "📣 Send to nearby pros"}
+        </Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
 function CustomerTaskDetail({
   task,
   me,
@@ -1084,7 +1411,7 @@ function CustomerTaskDetail({
       .from("task_offers")
       .select("*, pros(id, name, trade, specialty, avatar_url, rating, review_count, verified)")
       .eq("task_id", task.id)
-      .order("price", { ascending: true });
+      .order("price", { ascending: true, nullsFirst: false });
     if (err) setError(err.message);
     else {
       setError("");
@@ -1099,13 +1426,14 @@ function CustomerTaskDetail({
   }, [task.id]);
 
   function accept(offer: Offer, proName: string) {
+    const priceLine = offer.price != null ? ` for K${Number(offer.price)}` : "";
     Alert.alert(
-      "Accept this offer?",
-      `${proName} will do "${task.title}" for K${Number(offer.price)}. Other offers will be declined.`,
+      "Choose this pro?",
+      `${proName} will do "${task.title}"${priceLine}. Other responses will be declined.`,
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "Accept",
+          text: "Choose",
           onPress: async () => {
             const { error: err } = await supabase.rpc("accept_offer", {
               offer_id: offer.id,
@@ -1156,18 +1484,19 @@ function CustomerTaskDetail({
       <Text style={{ color: subtext, marginTop: 4 }}>
         {task.category} · {money(task.budget)} · {timeAgo(task.created_at)}
       </Text>
+      {task.broadcast ? <Text style={{ color: subtext }}>📣 Sent to the nearest {task.category} pros</Text> : null}
       <Text style={{ color: statusColor, fontWeight: "bold", marginTop: 4 }}>
-        {task.status === "open" ? "Open for offers" : task.status === "assigned" ? "Assigned" : "Cancelled"}
+        {task.status === "open" ? "Open for responses" : task.status === "assigned" ? "Assigned" : "Cancelled"}
       </Text>
       {task.description ? <Text style={{ color: text, marginTop: 10 }}>{task.description}</Text> : null}
 
-      <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24, marginBottom: 8 }}>Offers</Text>
+      <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24, marginBottom: 8 }}>Responses</Text>
       {error ? (
-        <Text style={{ color: "#ff453a" }}>Could not load offers: {error}</Text>
+        <Text style={{ color: "#ff453a" }}>Could not load responses: {error}</Text>
       ) : !offers ? (
         <Text style={{ color: subtext }}>Loading...</Text>
       ) : offers.length === 0 ? (
-        <Text style={{ color: subtext }}>No offers yet. Pros nearby can see your task, so check back soon.</Text>
+        <Text style={{ color: subtext }}>No responses yet. Nearby pros have been alerted, so check back soon.</Text>
       ) : (
         offers.map((o) => {
           const pro = Array.isArray(o.pros) ? o.pros[0] : o.pros;
@@ -1195,7 +1524,7 @@ function CustomerTaskDetail({
                     {pro ? tradeLabel(pro) : ""} · {ratingText(pro?.rating != null ? Number(pro.rating) : null, pro?.review_count)}
                   </Text>
                 </View>
-                <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>K{Number(o.price)}</Text>
+                <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>{priceText(o.price)}</Text>
               </View>
               {o.note ? <Text style={{ color: text, marginTop: 8 }}>{o.note}</Text> : null}
               {task.status === "open" ? (
@@ -1203,11 +1532,13 @@ function CustomerTaskDetail({
                   onPress={() => accept(o, pro?.name ?? "This pro")}
                   style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 10 }}
                 >
-                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Accept offer</Text>
+                  <Text style={{ color: "#ffffff", fontWeight: "bold" }}>
+                    {task.broadcast ? "Choose this pro" : "Accept offer"}
+                  </Text>
                 </TouchableOpacity>
               ) : (
                 <Text style={{ color: accepted ? "#30d158" : subtext, marginTop: 8, fontWeight: "bold" }}>
-                  {accepted ? "Accepted ✅" : "Declined"}
+                  {accepted ? "Chosen ✅" : "Not chosen"}
                 </Text>
               )}
             </View>
@@ -1259,7 +1590,7 @@ function CustomerTasks({
 
   useEffect(() => {
     load(false);
-    const timer = setInterval(() => load(false), 15000);
+    const timer = setInterval(() => load(false), 10000);
     return () => clearInterval(timer);
   }, []);
 
@@ -1308,7 +1639,7 @@ function CustomerTasks({
             <Text style={{ color: "#ffffff", fontWeight: "bold", fontSize: 16 }}>+ Post a task</Text>
           </TouchableOpacity>
           <Text style={{ color: subtext, marginTop: 8 }}>
-            Not sure which pro to pick? Post what you need and let pros send you offers.
+            Post what you need and the nearest pros are alerted. Requests you sent to all pros in a category also show up here.
           </Text>
           {error ? <Text style={{ color: "#ff453a", marginTop: 8 }}>Could not load tasks: {error}</Text> : null}
         </View>
@@ -1336,10 +1667,11 @@ function CustomerTasks({
               </Text>
             </View>
             <Text style={{ color: subtext, marginTop: 4 }}>
+              {item.broadcast ? "📣 " : ""}
               {item.category} · {money(item.budget)} · {timeAgo(item.created_at)}
             </Text>
             <Text style={{ color: text, marginTop: 6 }}>
-              {count === 0 ? "No offers yet" : count === 1 ? "1 offer" : `${count} offers`}
+              {count === 0 ? "No responses yet" : count === 1 ? "1 response" : `${count} responses`}
             </Text>
           </TouchableOpacity>
         );
@@ -1347,6 +1679,8 @@ function CustomerTasks({
     />
   );
 }
+
+// ---------- Tasks (pro) ----------
 
 function ProTaskDetail({
   task,
@@ -1370,8 +1704,14 @@ function ProTaskDetail({
     task.lat != null && task.lng != null ? distanceKm(listing.lat, listing.lng, task.lat, task.lng) : null;
 
   async function send() {
-    const value = Number(price.replace(/[^0-9.]/g, ""));
-    if (!price.trim() || !isFinite(value) || value <= 0) {
+    let value: number | null = null;
+    if (price.trim()) {
+      value = Number(price.replace(/[^0-9.]/g, ""));
+      if (!isFinite(value) || value < 0) {
+        Alert.alert("Check your price", "Please enter your price in Kwacha, for example 150.");
+        return;
+      }
+    } else if (!task.broadcast) {
       Alert.alert("Enter your price", "Please enter your price in Kwacha, for example 150.");
       return;
     }
@@ -1384,10 +1724,10 @@ function ProTaskDetail({
     });
     setBusy(false);
     if (error) {
-      Alert.alert("Could not send offer", error.message);
+      Alert.alert("Could not send", error.message);
       return;
     }
-    Alert.alert("Offer sent ✅", "The customer will be able to see it and may accept it.");
+    Alert.alert("Sent ✅", "The customer can now see your response and may choose you.");
     onSent();
   }
 
@@ -1401,6 +1741,7 @@ function ProTaskDetail({
       </TouchableOpacity>
       <Text style={{ color: text, fontSize: 22, fontWeight: "bold", marginTop: 12 }}>{task.title}</Text>
       <Text style={{ color: subtext, marginTop: 4 }}>
+        {task.broadcast ? "📣 " : ""}
         {task.category} · {money(task.budget)}
       </Text>
       <Text style={{ color: subtext }}>
@@ -1409,12 +1750,16 @@ function ProTaskDetail({
       </Text>
       {task.description ? <Text style={{ color: text, marginTop: 12 }}>{task.description}</Text> : null}
       <Text style={{ color: subtext, marginTop: 10 }}>
-        The exact address is shared only if the customer accepts your offer.
+        The exact address is shared only if the customer chooses you.
       </Text>
 
-      {myOffer ? (
+      {task.status !== "open" && !myOffer ? (
+        <Text style={{ color: "#ff9f0a", marginTop: 20, fontWeight: "bold" }}>This task is no longer open.</Text>
+      ) : myOffer ? (
         <View style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginTop: 20 }}>
-          <Text style={{ color: text, fontWeight: "bold" }}>Your offer: K{Number(myOffer.price)}</Text>
+          <Text style={{ color: text, fontWeight: "bold" }}>
+            {myOffer.price != null ? `Your offer: K${Number(myOffer.price)}` : "You said you can do this"}
+          </Text>
           {myOffer.note ? <Text style={{ color: subtext, marginTop: 4 }}>{myOffer.note}</Text> : null}
           <Text
             style={{
@@ -1424,7 +1769,7 @@ function ProTaskDetail({
             }}
           >
             {myOffer.status === "accepted"
-              ? "Accepted! Open your Dashboard to chat and start the job."
+              ? "You got the job! Open your Dashboard to chat and start."
               : myOffer.status === "declined"
               ? "Not chosen"
               : "Waiting for the customer"}
@@ -1432,11 +1777,13 @@ function ProTaskDetail({
         </View>
       ) : (
         <>
-          <Text style={{ color: text, fontWeight: "bold", marginTop: 20, marginBottom: 8 }}>Make an offer</Text>
+          <Text style={{ color: text, fontWeight: "bold", marginTop: 20, marginBottom: 8 }}>
+            {task.broadcast ? "Are you available?" : "Make an offer"}
+          </Text>
           <TextInput
             value={price}
             onChangeText={setPrice}
-            placeholder="Your price in Kwacha, e.g. 150"
+            placeholder={task.broadcast ? "Your price in Kwacha (optional)" : "Your price in Kwacha, e.g. 150"}
             placeholderTextColor={subtext}
             keyboardType="numeric"
             style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12, marginBottom: 10 }}
@@ -1468,7 +1815,9 @@ function ProTaskDetail({
               marginTop: 16,
             }}
           >
-            <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>{busy ? "Sending..." : "Send offer"}</Text>
+            <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+              {busy ? "Sending..." : task.broadcast ? "I can do this" : "Send offer"}
+            </Text>
           </TouchableOpacity>
         </>
       )}
@@ -1507,7 +1856,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
 
   useEffect(() => {
     load(false);
-    const timer = setInterval(() => load(false), 15000);
+    const timer = setInterval(() => load(false), 10000);
     return () => clearInterval(timer);
   }, [listing.id]);
 
@@ -1556,7 +1905,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
     <View style={{ flex: 1 }}>
       <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 10 }}>
         {tabButton("browse", "Browse tasks")}
-        {tabButton("offers", `My offers (${offers.length})`)}
+        {tabButton("offers", `My responses (${offers.length})`)}
       </View>
 
       {sub === "browse" ? (
@@ -1590,6 +1939,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
             >
               <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.task.title}</Text>
               <Text style={{ color: subtext, marginTop: 4 }}>
+                {item.task.broadcast ? "📣 " : ""}
                 {item.task.category} · {money(item.task.budget)}
               </Text>
               <Text style={{ color: subtext }}>
@@ -1602,7 +1952,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
                 </Text>
               ) : null}
               {offeredIds.has(item.task.id) ? (
-                <Text style={{ color: "#30d158", fontWeight: "bold", marginTop: 6 }}>Offer sent ✅</Text>
+                <Text style={{ color: "#30d158", fontWeight: "bold", marginTop: 6 }}>You responded ✅</Text>
               ) : null}
             </TouchableOpacity>
           )}
@@ -1615,7 +1965,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
           onRefresh={() => load(true)}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
           ListEmptyComponent={
-            <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>You have not sent any offers yet.</Text>
+            <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>You have not responded to any tasks yet.</Text>
           }
           renderItem={({ item }) => {
             const t = Array.isArray(item.tasks) ? item.tasks[0] : item.tasks;
@@ -1624,11 +1974,11 @@ function ProTasks({ listing }: { listing: DbPro }) {
               <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
                 <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
                   <Text style={{ color: text, fontWeight: "bold", fontSize: 16, flex: 1 }}>{t?.title ?? "Task"}</Text>
-                  <Text style={{ color: text, fontWeight: "bold" }}>K{Number(item.price)}</Text>
+                  <Text style={{ color: text, fontWeight: "bold" }}>{priceText(item.price)}</Text>
                 </View>
                 <Text style={{ color, fontWeight: "bold", marginTop: 4 }}>
                   {item.status === "accepted"
-                    ? "Accepted! Open your Dashboard to chat and start the job."
+                    ? "You got the job! Open your Dashboard to chat and start."
                     : item.status === "declined"
                     ? "Not chosen"
                     : "Waiting for the customer"}
@@ -1642,6 +1992,8 @@ function ProTasks({ listing }: { listing: DbPro }) {
     </View>
   );
 }
+
+// ---------- Pro home ----------
 
 function ProHome({ name, userId }: { name: string; userId: string }) {
   const { bg, text, subtext, card } = useTheme();
@@ -1659,17 +2011,22 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [proofUrls, setProofUrls] = useState<Record<string, string>>({});
   const [chat, setChat] = useState<ChatTarget | null>(null);
   const [proTab, setProTab] = useState<"dashboard" | "tasks">("dashboard");
+  const [showAlerts, setShowAlerts] = useState(false);
+  const { alerts, unread, banner, dismissBanner, reload: reloadAlerts } = useAlerts(userId);
 
-  async function loadRequests(proId: string) {
-    setRefreshing(true);
+  async function loadRequests(proId: string, silent = false) {
+    if (!silent) setRefreshing(true);
     const { data, error } = await supabase
       .from("requests")
       .select("*")
       .eq("pro_id", proId)
       .order("created_at", { ascending: false });
-    if (error) Alert.alert("Could not load requests", error.message);
-    else setRequests(data ?? []);
-    setRefreshing(false);
+    if (error) {
+      if (!silent) Alert.alert("Could not load requests", error.message);
+    } else {
+      setRequests(data ?? []);
+    }
+    if (!silent) setRefreshing(false);
   }
 
   async function loadPortfolio(proId: string) {
@@ -1695,6 +2052,13 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
       setLoading(false);
     })();
   }, [userId]);
+
+  // Keep the request list fresh so new, cancelled and updated requests show up
+  useEffect(() => {
+    if (!listing) return;
+    const timer = setInterval(() => loadRequests(listing.id, true), 10000);
+    return () => clearInterval(timer);
+  }, [listing?.id]);
 
   // Let the owner see their own verification photos (private, short-lived links)
   useEffect(() => {
@@ -1752,6 +2116,17 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
       if (sub) sub.remove();
     };
   }, [activeId]);
+
+  function openAlert(a: AlertRow) {
+    dismissBanner();
+    setShowAlerts(false);
+    if (a.kind === "new_task" || a.kind === "offer_declined") {
+      setProTab("tasks");
+    } else {
+      setProTab("dashboard");
+      if (listing) loadRequests(listing.id, true);
+    }
+  }
 
   async function createListing() {
     if (trade === "Other" && !specialty.trim()) {
@@ -1844,6 +2219,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     const { error } = await supabase.from("requests").update({ status }).eq("id", id);
     if (error) {
       Alert.alert("Could not update request", error.message);
+      if (listing) loadRequests(listing.id, true);
       return;
     }
     setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
@@ -1852,12 +2228,15 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const header = (
     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
       <Text style={{ fontSize: 28, fontWeight: "bold", color: text }}>TaskMate</Text>
-      <TouchableOpacity
-        onPress={() => supabase.auth.signOut()}
-        style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
-      >
-        <Text style={{ color: text }}>Log out</Text>
-      </TouchableOpacity>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <AlertBell unread={unread} onPress={() => setShowAlerts(true)} />
+        <TouchableOpacity
+          onPress={() => supabase.auth.signOut()}
+          style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
+        >
+          <Text style={{ color: text }}>Log out</Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 
@@ -1870,6 +2249,17 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     ) : (
       <View style={{ flex: 1, height: 80, marginRight: last ? 0 : 6 }} />
     );
+
+  if (showAlerts) {
+    return (
+      <AlertsScreen
+        alerts={alerts}
+        onBack={() => setShowAlerts(false)}
+        onOpen={openAlert}
+        onChanged={reloadAlerts}
+      />
+    );
+  }
 
   if (chat) {
     return <ChatScreen target={chat} userId={userId} onBack={() => setChat(null)} />;
@@ -1965,6 +2355,8 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
 
   return (
     <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      {banner ? <AlertBanner alert={banner} onPress={() => openAlert(banner)} /> : null}
+
       <View style={{ paddingHorizontal: 16 }}>{header}</View>
 
       <View style={{ flexDirection: "row", marginHorizontal: 16, marginTop: 10, marginBottom: 10 }}>
@@ -2199,6 +2591,8 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   );
 }
 
+// ---------- Customer: tracking, reviews, requests ----------
+
 function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => void }) {
   const { bg, text, subtext, card } = useTheme();
   const webRef = useRef<WebView>(null);
@@ -2248,6 +2642,8 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
       line = "Your pro has arrived 📍";
     } else if (row.status === "completed") {
       line = "This job is complete ✅";
+    } else if (row.status === "cancelled") {
+      line = "This request was cancelled";
     } else if (row.status === "on_the_way") {
       if (row.pro_lat != null && row.pro_lng != null && row.customer_lat != null && row.customer_lng != null) {
         const km = distanceKm(row.pro_lat, row.pro_lng, row.customer_lat, row.customer_lng);
@@ -2436,6 +2832,21 @@ function MyRequests({
     return () => clearInterval(timer);
   }, []);
 
+  function cancelRequest(id: string, proName: string) {
+    Alert.alert("Cancel this request?", `${proName} will be told that you cancelled.`, [
+      { text: "Keep it", style: "cancel" },
+      {
+        text: "Cancel request",
+        style: "destructive",
+        onPress: async () => {
+          const { error: err } = await supabase.rpc("cancel_request", { rid: id });
+          if (err) Alert.alert("Could not cancel", err.message);
+          load(false);
+        },
+      },
+    ]);
+  }
+
   if (error) {
     return (
       <Text style={{ color: "#ff453a", textAlign: "center", marginTop: 40, marginHorizontal: 16 }}>
@@ -2513,12 +2924,23 @@ function MyRequests({
             {canReview && reviewed && (
               <Text style={{ color: subtext, marginTop: 10 }}>Thanks for your review ⭐</Text>
             )}
+
+            {CANCELLABLE.includes(item.status) && (
+              <TouchableOpacity
+                onPress={() => cancelRequest(item.id, pro?.name ?? "The pro")}
+                style={{ borderWidth: 1, borderColor: "#ff453a", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+              >
+                <Text style={{ color: "#ff453a", fontWeight: "bold" }}>Cancel request</Text>
+              </TouchableOpacity>
+            )}
           </View>
         );
       }}
     />
   );
 }
+
+// ---------- Customer home ----------
 
 function CustomerHome({
   name,
@@ -2537,6 +2959,8 @@ function CustomerHome({
   const [tracking, setTracking] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
   const [chatting, setChatting] = useState<ChatTarget | null>(null);
+  const [broadcasting, setBroadcasting] = useState<string | null>(null);
+  const [showAlerts, setShowAlerts] = useState(false);
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Pro | null>(null);
@@ -2549,6 +2973,7 @@ function CustomerHome({
   const [dbError, setDbError] = useState("");
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
+  const { alerts, unread, banner, dismissBanner, reload: reloadAlerts } = useAlerts(userId);
 
   useEffect(() => {
     (async () => {
@@ -2616,6 +3041,16 @@ function CustomerHome({
 
   const mapHtml = useMemo(() => (me ? buildMapHtml(me, results) : ""), [me, dbPros, category, search]);
 
+  function openAlert(a: AlertRow) {
+    dismissBanner();
+    setShowAlerts(false);
+    setSelected(null);
+    setTracking(null);
+    setChatting(null);
+    setReviewing(null);
+    setTab(a.kind === "new_offer" ? "tasks" : "requests");
+  }
+
   async function changeAvatar() {
     try {
       const uri = await pickImage("square");
@@ -2645,10 +3080,21 @@ function CustomerHome({
       Alert.alert("Could not send request", error.message);
       return;
     }
-    Alert.alert("Request sent", `${selected.name} will reply soon.`);
+    Alert.alert("Request sent", `${selected.name} has been alerted and will reply soon.`);
     setMessage("");
     setSelected(null);
     setTab("requests");
+  }
+
+  if (showAlerts) {
+    return (
+      <AlertsScreen
+        alerts={alerts}
+        onBack={() => setShowAlerts(false)}
+        onOpen={openAlert}
+        onChanged={reloadAlerts}
+      />
+    );
   }
 
   if (chatting) {
@@ -2661,6 +3107,22 @@ function CustomerHome({
 
   if (reviewing) {
     return <ReviewScreen target={reviewing} customerName={name} onBack={() => setReviewing(null)} />;
+  }
+
+  if (broadcasting) {
+    return (
+      <BroadcastForm
+        category={broadcasting}
+        name={name}
+        me={me}
+        onCancel={() => setBroadcasting(null)}
+        onDone={() => {
+          setBroadcasting(null);
+          setSelected(null);
+          setTab("tasks");
+        }}
+      />
+    );
   }
 
   if (selected) {
@@ -2732,6 +3194,13 @@ function CustomerHome({
           </Text>
         </TouchableOpacity>
 
+        <TouchableOpacity
+          onPress={() => setBroadcasting(selected.trade)}
+          style={{ backgroundColor: card, padding: 14, borderRadius: 12, marginTop: 10, alignItems: "center" }}
+        >
+          <Text style={{ color: "#0a7cff", fontWeight: "bold" }}>📣 Ask all {selected.trade} pros near me instead</Text>
+        </TouchableOpacity>
+
         <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 32, marginBottom: 8 }}>Past work</Text>
         {portfolio.length === 0 ? (
           <Text style={{ color: subtext }}>No job photos yet</Text>
@@ -2779,6 +3248,8 @@ function CustomerHome({
 
   return (
     <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      {banner ? <AlertBanner alert={banner} onPress={() => openAlert(banner)} /> : null}
+
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginHorizontal: 16 }}>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <TouchableOpacity onPress={changeAvatar}>
@@ -2786,12 +3257,15 @@ function CustomerHome({
           </TouchableOpacity>
           <Text style={{ fontSize: 28, fontWeight: "bold", color: text, marginLeft: 12 }}>TaskMate</Text>
         </View>
-        <TouchableOpacity
-          onPress={() => supabase.auth.signOut()}
-          style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
-        >
-          <Text style={{ color: text }}>Log out</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <AlertBell unread={unread} onPress={() => setShowAlerts(true)} />
+          <TouchableOpacity
+            onPress={() => supabase.auth.signOut()}
+            style={{ backgroundColor: card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 }}
+          >
+            <Text style={{ color: text }}>Log out</Text>
+          </TouchableOpacity>
+        </View>
       </View>
       <Text style={{ color: subtext, marginLeft: 16, marginTop: 6, marginBottom: 12 }}>
         Hi {name}, here are pros near you (tap your photo to change it)
@@ -2851,6 +3325,22 @@ function CustomerHome({
               ))}
             </ScrollView>
           </View>
+
+          {category !== "All" && (
+            <TouchableOpacity
+              onPress={() => setBroadcasting(category)}
+              style={{
+                backgroundColor: "#0a7cff",
+                marginHorizontal: 16,
+                marginBottom: 8,
+                padding: 12,
+                borderRadius: 12,
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ color: "#ffffff", fontWeight: "bold" }}>📣 Ask all {category} pros near me</Text>
+            </TouchableOpacity>
+          )}
 
           <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 8 }}>
             {(["list", "map"] as const).map((v) => (
@@ -2930,6 +3420,8 @@ function CustomerHome({
     </View>
   );
 }
+
+// ---------- App ----------
 
 export default function App() {
   const { bg, subtext } = useTheme();
