@@ -9,6 +9,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   Text,
@@ -157,6 +158,16 @@ type AlertRow = {
   is_read: boolean;
   created_at: string;
 };
+type TaskPin = {
+  id: string;
+  title: string;
+  category: string;
+  budget: number | null;
+  km: number | null;
+  lat: number;
+  lng: number;
+  broadcast: boolean;
+};
 
 const CATEGORIES = [
   "All",
@@ -279,6 +290,19 @@ function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number) {
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// Opens turn-by-turn directions in Google Maps (or the browser)
+function openDirections(lat: number, lng: number) {
+  const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
+  Linking.openURL(url).catch(() =>
+    Alert.alert("Could not open maps", "Please install or open a maps app and try again.")
+  );
+}
+
+// Safe way to put data inside a web page script
+function safeJson(value: unknown) {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
 async function pickImage(mode: "square" | "wide" | "free") {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images"],
@@ -374,9 +398,11 @@ function useAlerts(userId: string) {
     const fresh = rows.filter((r) => !r.is_read && !known.has(r.id));
     rows.forEach((r) => known.add(r.id));
     if (fresh.length > 0) {
-      Vibration.vibrate([0, 250, 120, 250]);
-      setBanner(fresh[0]);
-      setTimeout(() => setBanner(null), 6000);
+      const urgent = fresh.find((r) => r.kind === "new_request");
+      const pick = urgent ?? fresh[0];
+      Vibration.vibrate(urgent ? [0, 400, 150, 400, 150, 400] : [0, 250, 120, 250]);
+      setBanner(pick);
+      setTimeout(() => setBanner(null), urgent ? 20000 : 6000);
     }
   }
 
@@ -434,6 +460,8 @@ function AlertBell({ unread, onPress }: { unread: number; onPress: () => void })
 }
 
 function AlertBanner({ alert, onPress }: { alert: AlertRow; onPress: () => void }) {
+  const urgent = alert.kind === "new_request";
+  const fg = urgent ? "#000000" : "#ffffff";
   return (
     <TouchableOpacity
       onPress={onPress}
@@ -445,14 +473,14 @@ function AlertBanner({ alert, onPress }: { alert: AlertRow; onPress: () => void 
         right: 12,
         zIndex: 20,
         elevation: 20,
-        backgroundColor: "#0a7cff",
+        backgroundColor: urgent ? "#ff9f0a" : "#0a7cff",
         borderRadius: 14,
         padding: 14,
       }}
     >
-      <Text style={{ color: "#ffffff", fontWeight: "bold", fontSize: 15 }}>{alert.title}</Text>
+      <Text style={{ color: fg, fontWeight: "bold", fontSize: 15 }}>{alert.title}</Text>
       {alert.body ? (
-        <Text style={{ color: "#ffffff", marginTop: 2 }} numberOfLines={2}>
+        <Text style={{ color: fg, marginTop: 2 }} numberOfLines={2}>
           {alert.body}
         </Text>
       ) : null}
@@ -472,6 +500,14 @@ function AlertsScreen({
   onChanged: () => void;
 }) {
   const { bg, text, subtext, card } = useTheme();
+
+  // Unread new-request alerts stay pinned at the top
+  const sorted = [...alerts].sort((a, b) => {
+    const pa = !a.is_read && a.kind === "new_request" ? 0 : 1;
+    const pb = !b.is_read && b.kind === "new_request" ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+  });
 
   async function open(a: AlertRow) {
     if (!a.is_read) {
@@ -500,50 +536,85 @@ function AlertsScreen({
         Alerts
       </Text>
       <FlatList
-        data={alerts}
+        data={sorted}
         keyExtractor={(a) => a.id}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
         ListEmptyComponent={
           <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>No alerts yet</Text>
         }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            onPress={() => open(item)}
-            style={{
-              backgroundColor: card,
-              padding: 14,
-              borderRadius: 12,
-              marginBottom: 10,
-              borderLeftWidth: 4,
-              borderLeftColor: item.is_read ? card : "#0a7cff",
-            }}
-          >
-            <Text style={{ color: text, fontWeight: item.is_read ? "normal" : "bold", fontSize: 16 }}>{item.title}</Text>
-            {item.body ? <Text style={{ color: subtext, marginTop: 2 }}>{item.body}</Text> : null}
-            <Text style={{ color: subtext, marginTop: 4, fontSize: 12 }}>{timeAgo(item.created_at)}</Text>
-          </TouchableOpacity>
-        )}
+        renderItem={({ item }) => {
+          const pinned = !item.is_read && item.kind === "new_request";
+          return (
+            <TouchableOpacity
+              onPress={() => open(item)}
+              style={{
+                backgroundColor: card,
+                padding: 14,
+                borderRadius: 12,
+                marginBottom: 10,
+                borderLeftWidth: 4,
+                borderLeftColor: pinned ? "#ff9f0a" : item.is_read ? card : "#0a7cff",
+              }}
+            >
+              <Text style={{ color: text, fontWeight: item.is_read ? "normal" : "bold", fontSize: 16 }}>{item.title}</Text>
+              {item.body ? <Text style={{ color: subtext, marginTop: 2 }}>{item.body}</Text> : null}
+              <Text style={{ color: subtext, marginTop: 4, fontSize: 12 }}>{timeAgo(item.created_at)}</Text>
+            </TouchableOpacity>
+          );
+        }}
       />
     </View>
   );
 }
 
+// Orange bar shown at the top of every pro screen while requests are waiting
+function PendingBar({ requests, onPress }: { requests: Req[]; onPress: () => void }) {
+  if (requests.length === 0) return null;
+  const first = requests[0];
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      activeOpacity={0.9}
+      style={{
+        backgroundColor: "#ff9f0a",
+        marginHorizontal: 16,
+        marginTop: 8,
+        padding: 12,
+        borderRadius: 12,
+      }}
+    >
+      <Text style={{ color: "#000000", fontWeight: "bold", fontSize: 15 }}>
+        🔔 {requests.length === 1 ? "New request waiting" : `${requests.length} requests waiting`}
+      </Text>
+      <Text style={{ color: "#000000", marginTop: 2 }} numberOfLines={1}>
+        {first.customer_name ?? "A customer"}: {first.message ?? "wants to hire you"}
+      </Text>
+      <Text style={{ color: "#000000", marginTop: 2, fontWeight: "bold" }}>Tap to respond</Text>
+    </TouchableOpacity>
+  );
+}
+
 // ---------- Maps ----------
+
+const MAP_HEAD = `<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<style>html, body, #map { height: 100%; margin: 0; }</style>`;
+
+const MAP_ESC = `function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }`;
 
 function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
   return `<!DOCTYPE html>
 <html>
 <head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
-<style>html, body, #map { height: 100%; margin: 0; }</style>
+${MAP_HEAD}
 </head>
 <body>
 <div id="map"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
-  var me = ${JSON.stringify(me)};
-  var pros = ${JSON.stringify(pros)};
+  ${MAP_ESC}
+  var me = ${safeJson(me)};
+  var pros = ${safeJson(pros)};
   var map = L.map('map').setView([me.lat, me.lng], 13);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -555,10 +626,79 @@ function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
   pros.forEach(function (p) {
     var label = (p.trade === 'Other' && p.specialty) ? p.specialty : p.trade;
     L.marker([p.lat, p.lng]).addTo(map).bindPopup(
-      '<b>' + p.name + (p.verified ? ' ✅' : '') + '</b><br>' + label + ' · ' + p.km.toFixed(1) + ' km<br>' +
-      '<button data-id="' + p.id + '" onclick="openPro(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View profile</button>'
+      '<b>' + esc(p.name) + (p.verified ? ' ✅' : '') + '</b><br>' + esc(label) + ' · ' + p.km.toFixed(1) + ' km<br>' +
+      '<button data-id="' + esc(p.id) + '" onclick="openPro(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View profile</button>'
     );
   });
+</script>
+</body>
+</html>`;
+}
+
+// Map for pros: their service area plus approximate task areas
+function buildTasksMapHtml(listing: { lat: number; lng: number; radiusKm: number }, pins: TaskPin[]) {
+  return `<!DOCTYPE html>
+<html>
+<head>
+${MAP_HEAD}
+</head>
+<body>
+<div id="map"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+  ${MAP_ESC}
+  var me = ${safeJson({ lat: listing.lat, lng: listing.lng })};
+  var radiusKm = ${Number(listing.radiusKm)};
+  var pins = ${safeJson(pins)};
+  var map = L.map('map');
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  var area = L.circle([me.lat, me.lng], { radius: radiusKm * 1000, color: '#0a7cff', weight: 1, fillColor: '#0a7cff', fillOpacity: 0.05 }).addTo(map);
+  L.circleMarker([me.lat, me.lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#0a7cff', fillOpacity: 1 })
+    .addTo(map).bindPopup('Your listing');
+  function openTask(id) { window.ReactNativeWebView.postMessage(String(id)); }
+  pins.forEach(function (p) {
+    L.circle([p.lat, p.lng], { radius: 700, color: '#ff9f0a', weight: 1, fillColor: '#ff9f0a', fillOpacity: 0.15 }).addTo(map);
+    var budget = p.budget == null ? 'No budget set' : 'K' + p.budget;
+    var dist = p.km == null ? '' : ' · about ' + p.km.toFixed(1) + ' km away';
+    L.marker([p.lat, p.lng]).addTo(map).bindPopup(
+      '<b>' + (p.broadcast ? '📣 ' : '') + esc(p.title) + '</b><br>' + esc(p.category) + ' · ' + budget + dist +
+      '<br><span style="color:#666">Approximate area only</span><br>' +
+      '<button data-id="' + esc(p.id) + '" onclick="openTask(this.dataset.id)" style="margin-top:6px;padding:6px 10px">View task</button>'
+    );
+  });
+  map.fitBounds(area.getBounds());
+</script>
+</body>
+</html>`;
+}
+
+// Map for an accepted job: the customer's exact spot and the pro's position
+function buildJobHtml(customer: { lat: number; lng: number }, me: { lat: number; lng: number } | null) {
+  return `<!DOCTYPE html>
+<html>
+<head>
+${MAP_HEAD}
+</head>
+<body>
+<div id="map"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+  var cust = ${safeJson(customer)};
+  var me = ${safeJson(me)};
+  var map = L.map('map').setView([cust.lat, cust.lng], 15);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  L.marker([cust.lat, cust.lng]).addTo(map).bindPopup('Customer location').openPopup();
+  if (me) {
+    L.circleMarker([me.lat, me.lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#0a7cff', fillOpacity: 1 })
+      .addTo(map).bindPopup('You');
+    map.fitBounds([[me.lat, me.lng], [cust.lat, cust.lng]], { padding: [50, 50], maxZoom: 17 });
+  }
 </script>
 </body>
 </html>`;
@@ -571,16 +711,14 @@ function buildTrackHtml(
   return `<!DOCTYPE html>
 <html>
 <head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
-<style>html, body, #map { height: 100%; margin: 0; }</style>
+${MAP_HEAD}
 </head>
 <body>
 <div id="map"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
-  var cust = ${JSON.stringify(cust)};
-  var pro = ${JSON.stringify(pro)};
+  var cust = ${safeJson(cust)};
+  var pro = ${safeJson(pro)};
   var start = cust || pro || { lat: -15.4167, lng: 28.2833 };
   var map = L.map('map').setView([start.lat, start.lng], 14);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -1778,8 +1916,17 @@ function ProTaskDetail({
         {timeAgo(task.created_at)} · posted by {task.customer_name || "a customer"}
       </Text>
       {task.description ? <Text style={{ color: text, marginTop: 12 }}>{task.description}</Text> : null}
-      <Text style={{ color: subtext, marginTop: 10 }}>
-        The exact address is shared only if the customer chooses you.
+
+      {task.lat != null && task.lng != null ? (
+        <TouchableOpacity
+          onPress={() => openDirections(task.lat as number, task.lng as number)}
+          style={{ backgroundColor: card, padding: 12, borderRadius: 12, alignItems: "center", marginTop: 14 }}
+        >
+          <Text style={{ color: "#0a7cff", fontWeight: "bold" }}>🧭 Directions to this area</Text>
+        </TouchableOpacity>
+      ) : null}
+      <Text style={{ color: subtext, marginTop: 8 }}>
+        This is an approximate area (within about 1 km). The exact spot is shared only if the customer chooses you.
       </Text>
 
       {task.status !== "open" && !myOffer ? (
@@ -1798,7 +1945,7 @@ function ProTaskDetail({
             }}
           >
             {myOffer.status === "accepted"
-              ? "You got the job! Open your Dashboard to chat and start."
+              ? "You got the job! Open your Requests tab to chat, get the exact location and start."
               : myOffer.status === "declined"
               ? "Not chosen"
               : "Waiting for the customer"}
@@ -1857,6 +2004,7 @@ function ProTaskDetail({
 function ProTasks({ listing }: { listing: DbPro }) {
   const { text, subtext, card } = useTheme();
   const [sub, setSub] = useState<"browse" | "offers">("browse");
+  const [view, setView] = useState<"list" | "map">("list");
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [offers, setOffers] = useState<MyOffer[]>([]);
   const [onlyMine, setOnlyMine] = useState(true);
@@ -1901,6 +2049,25 @@ function ProTasks({ listing }: { listing: DbPro }) {
     .filter((v) => v.km == null || v.km <= listing.service_radius_km)
     .sort((a, b) => (a.km ?? 9999) - (b.km ?? 9999));
 
+  const pins: TaskPin[] = visible
+    .filter((v) => v.task.lat != null && v.task.lng != null)
+    .map((v) => ({
+      id: v.task.id,
+      title: v.task.title,
+      category: v.task.category,
+      budget: v.task.budget == null ? null : Number(v.task.budget),
+      km: v.km,
+      lat: v.task.lat as number,
+      lng: v.task.lng as number,
+      broadcast: v.task.broadcast,
+    }));
+
+  const pinKey = pins.map((p) => p.id).join(",");
+  const mapHtml = useMemo(
+    () => buildTasksMapHtml({ lat: listing.lat, lng: listing.lng, radiusKm: listing.service_radius_km }, pins),
+    [pinKey, listing.lat, listing.lng, listing.service_radius_km]
+  );
+
   if (openTask) {
     return (
       <ProTaskDetail
@@ -1932,6 +2099,21 @@ function ProTasks({ listing }: { listing: DbPro }) {
     </TouchableOpacity>
   );
 
+  const viewButton = (key: "list" | "map", label: string) => (
+    <TouchableOpacity
+      onPress={() => setView(key)}
+      style={{
+        paddingHorizontal: 18,
+        paddingVertical: 7,
+        borderRadius: 16,
+        marginRight: 8,
+        backgroundColor: view === key ? "#0a7cff" : card,
+      }}
+    >
+      <Text style={{ color: view === key ? "#ffffff" : text, fontWeight: "bold" }}>{label}</Text>
+    </TouchableOpacity>
+  );
+
   return (
     <View style={{ flex: 1 }}>
       <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 10 }}>
@@ -1940,57 +2122,83 @@ function ProTasks({ listing }: { listing: DbPro }) {
       </View>
 
       {sub === "browse" ? (
-        <FlatList
-          data={visible}
-          keyExtractor={(v) => v.task.id}
-          refreshing={refreshing}
-          onRefresh={() => load(true)}
-          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
-          ListHeaderComponent={
-            <View style={{ marginBottom: 10 }}>
-              <Text style={{ color: subtext }}>
-                Showing tasks within {listing.service_radius_km} km of your listing. You can change your service area on your Dashboard.
+        <>
+          <View style={{ flexDirection: "row", marginHorizontal: 16, marginBottom: 8 }}>
+            {viewButton("list", "List")}
+            {viewButton("map", "Map")}
+          </View>
+
+          {view === "map" ? (
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: subtext, marginHorizontal: 16, marginBottom: 6 }}>
+                Blue circle: your {listing.service_radius_km} km service area. Orange pins: open tasks (approximate areas).
               </Text>
-              {listing.trade !== "Other" && (
-                <TouchableOpacity onPress={() => setOnlyMine(!onlyMine)} style={{ marginTop: 6 }}>
-                  <Text style={{ color: "#0a7cff" }}>
-                    {onlyMine ? `Showing ${listing.trade} tasks only. Tap to show all` : "Showing all tasks. Tap to show only mine"}
+              {error ? <Text style={{ color: "#ff453a", marginHorizontal: 16 }}>Could not load tasks: {error}</Text> : null}
+              <WebView
+                style={{ flex: 1 }}
+                originWhitelist={["*"]}
+                source={{ html: mapHtml, baseUrl: "https://localhost/" }}
+                javaScriptEnabled
+                onMessage={(e) => {
+                  const t = (tasks ?? []).find((x) => x.id === e.nativeEvent.data);
+                  if (t) setOpenTask(t);
+                }}
+              />
+            </View>
+          ) : (
+            <FlatList
+              data={visible}
+              keyExtractor={(v) => v.task.id}
+              refreshing={refreshing}
+              onRefresh={() => load(true)}
+              contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+              ListHeaderComponent={
+                <View style={{ marginBottom: 10 }}>
+                  <Text style={{ color: subtext }}>
+                    Showing tasks within {listing.service_radius_km} km of your listing. You can change your service area on your Profile tab.
                   </Text>
+                  {listing.trade !== "Other" && (
+                    <TouchableOpacity onPress={() => setOnlyMine(!onlyMine)} style={{ marginTop: 6 }}>
+                      <Text style={{ color: "#0a7cff" }}>
+                        {onlyMine ? `Showing ${listing.trade} tasks only. Tap to show all` : "Showing all tasks. Tap to show only mine"}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {error ? <Text style={{ color: "#ff453a", marginTop: 6 }}>Could not load tasks: {error}</Text> : null}
+                </View>
+              }
+              ListEmptyComponent={
+                <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>
+                  {tasks ? "No open tasks in your service area right now. Pull down to refresh." : "Loading..."}
+                </Text>
+              }
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  onPress={() => setOpenTask(item.task)}
+                  style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}
+                >
+                  <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.task.title}</Text>
+                  <Text style={{ color: subtext, marginTop: 4 }}>
+                    {item.task.broadcast ? "📣 " : ""}
+                    {item.task.category} · {money(item.task.budget)}
+                  </Text>
+                  <Text style={{ color: subtext }}>
+                    {item.km != null ? `About ${item.km.toFixed(1)} km away · ` : ""}
+                    {timeAgo(item.task.created_at)}
+                  </Text>
+                  {item.task.description ? (
+                    <Text style={{ color: text, marginTop: 6 }} numberOfLines={2}>
+                      {item.task.description}
+                    </Text>
+                  ) : null}
+                  {offeredIds.has(item.task.id) ? (
+                    <Text style={{ color: "#30d158", fontWeight: "bold", marginTop: 6 }}>You responded ✅</Text>
+                  ) : null}
                 </TouchableOpacity>
               )}
-              {error ? <Text style={{ color: "#ff453a", marginTop: 6 }}>Could not load tasks: {error}</Text> : null}
-            </View>
-          }
-          ListEmptyComponent={
-            <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>
-              {tasks ? "No open tasks in your service area right now. Pull down to refresh." : "Loading..."}
-            </Text>
-          }
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              onPress={() => setOpenTask(item.task)}
-              style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}
-            >
-              <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>{item.task.title}</Text>
-              <Text style={{ color: subtext, marginTop: 4 }}>
-                {item.task.broadcast ? "📣 " : ""}
-                {item.task.category} · {money(item.task.budget)}
-              </Text>
-              <Text style={{ color: subtext }}>
-                {item.km != null ? `About ${item.km.toFixed(1)} km away · ` : ""}
-                {timeAgo(item.task.created_at)}
-              </Text>
-              {item.task.description ? (
-                <Text style={{ color: text, marginTop: 6 }} numberOfLines={2}>
-                  {item.task.description}
-                </Text>
-              ) : null}
-              {offeredIds.has(item.task.id) ? (
-                <Text style={{ color: "#30d158", fontWeight: "bold", marginTop: 6 }}>You responded ✅</Text>
-              ) : null}
-            </TouchableOpacity>
+            />
           )}
-        />
+        </>
       ) : (
         <FlatList
           data={offers}
@@ -2012,7 +2220,7 @@ function ProTasks({ listing }: { listing: DbPro }) {
                 </View>
                 <Text style={{ color, fontWeight: "bold", marginTop: 4 }}>
                   {item.status === "accepted"
-                    ? "You got the job! Open your Dashboard to chat and start."
+                    ? "You got the job! Open your Requests tab to chat and start."
                     : item.status === "declined"
                     ? "Not chosen"
                     : "Waiting for the customer"}
@@ -2023,6 +2231,69 @@ function ProTasks({ listing }: { listing: DbPro }) {
           }}
         />
       )}
+    </View>
+  );
+}
+
+// ---------- Pro: job location and directions ----------
+
+function JobMapScreen({ req, onBack }: { req: Req; onBack: () => void }) {
+  const { bg, text, subtext, card } = useTheme();
+  const [me, setMe] = useState<{ lat: number; lng: number } | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") return;
+      const pos = await Location.getCurrentPositionAsync({});
+      setMe({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+    })();
+  }, []);
+
+  const cLat = req.customer_lat;
+  const cLng = req.customer_lng;
+  const hasCoords = cLat != null && cLng != null;
+  const km = hasCoords && me ? distanceKm(me.lat, me.lng, cLat as number, cLng as number) : null;
+  const html = useMemo(
+    () => (hasCoords ? buildJobHtml({ lat: cLat as number, lng: cLng as number }, me) : ""),
+    [me, req.id]
+  );
+
+  return (
+    <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
+      <TouchableOpacity onPress={onBack} style={{ marginHorizontal: 16 }}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+
+      <View style={{ backgroundColor: card, margin: 16, padding: 16, borderRadius: 12 }}>
+        <Text style={{ color: text, fontWeight: "bold", fontSize: 18 }}>{req.customer_name ?? "Customer"}</Text>
+        <Text style={{ color: text, marginTop: 4 }}>{req.message ?? "No description"}</Text>
+        <Text style={{ color: subtext, marginTop: 6 }}>
+          {km != null ? `About ${km.toFixed(1)} km from you (straight line). ` : ""}
+          Location shared by the customer when they sent the request.
+        </Text>
+        {hasCoords ? (
+          <TouchableOpacity
+            onPress={() => openDirections(cLat as number, cLng as number)}
+            style={{ backgroundColor: "#0a7cff", padding: 14, borderRadius: 12, alignItems: "center", marginTop: 12 }}
+          >
+            <Text style={{ color: "#ffffff", fontWeight: "bold", fontSize: 16 }}>🧭 Start navigation</Text>
+          </TouchableOpacity>
+        ) : (
+          <Text style={{ color: "#ff9f0a", marginTop: 10, fontWeight: "bold" }}>
+            The customer's location is not available. Please ask them in the chat.
+          </Text>
+        )}
+      </View>
+
+      {hasCoords ? (
+        <WebView
+          style={{ flex: 1 }}
+          originWhitelist={["*"]}
+          source={{ html, baseUrl: "https://localhost/" }}
+          javaScriptEnabled
+        />
+      ) : null}
     </View>
   );
 }
@@ -2044,7 +2315,8 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
   const [verif, setVerif] = useState<Verification | null>(null);
   const [proofUrls, setProofUrls] = useState<Record<string, string>>({});
   const [chat, setChat] = useState<ChatTarget | null>(null);
-  const [proTab, setProTab] = useState<"dashboard" | "tasks">("dashboard");
+  const [jobMap, setJobMap] = useState<Req | null>(null);
+  const [proTab, setProTab] = useState<"requests" | "tasks" | "profile">("requests");
   const [showAlerts, setShowAlerts] = useState(false);
   const { alerts, unread, banner, dismissBanner, reload: reloadAlerts } = useAlerts(userId);
 
@@ -2151,13 +2423,20 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     };
   }, [activeId]);
 
+  // Waiting requests come first, then active jobs, then the rest
+  const rank = (s: string) => (s === "pending" ? 0 : s === "on_the_way" ? 1 : s === "accepted" ? 2 : s === "arrived" ? 3 : 4);
+  const sortedRequests = [...requests].sort(
+    (a, b) => rank(a.status) - rank(b.status) || new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+  const pendingReqs = sortedRequests.filter((r) => r.status === "pending");
+
   function openAlert(a: AlertRow) {
     dismissBanner();
     setShowAlerts(false);
     if (a.kind === "new_task" || a.kind === "offer_declined") {
       setProTab("tasks");
     } else {
-      setProTab("dashboard");
+      setProTab("requests");
       if (listing) loadRequests(listing.id, true);
     }
   }
@@ -2267,6 +2546,18 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
       return;
     }
     setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
+
+    if (status === "on_the_way") {
+      const r = requests.find((x) => x.id === id);
+      if (r && r.customer_lat != null && r.customer_lng != null) {
+        const lat = r.customer_lat;
+        const lng = r.customer_lng;
+        Alert.alert("Start navigation?", "Open directions to the customer's location now?", [
+          { text: "Not now", style: "cancel" },
+          { text: "Open directions", onPress: () => openDirections(lat, lng) },
+        ]);
+      }
+    }
   }
 
   const header = (
@@ -2307,6 +2598,10 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
 
   if (chat) {
     return <ChatScreen target={chat} userId={userId} onBack={() => setChat(null)} />;
+  }
+
+  if (jobMap) {
+    return <JobMapScreen req={jobMap} onBack={() => setJobMap(null)} />;
   }
 
   if (loading) {
@@ -2397,14 +2692,30 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
     );
   }
 
+  const tabLabel = (t: "requests" | "tasks" | "profile") =>
+    t === "requests"
+      ? pendingReqs.length > 0
+        ? `Requests (${pendingReqs.length})`
+        : "Requests"
+      : t === "tasks"
+      ? "Tasks"
+      : "Profile";
+
   return (
     <View style={{ flex: 1, paddingTop: 60, backgroundColor: bg }}>
       {banner ? <AlertBanner alert={banner} onPress={() => openAlert(banner)} /> : null}
 
       <View style={{ paddingHorizontal: 16 }}>{header}</View>
 
+      <PendingBar
+        requests={pendingReqs}
+        onPress={() => {
+          setProTab("requests");
+        }}
+      />
+
       <View style={{ flexDirection: "row", marginHorizontal: 16, marginTop: 10, marginBottom: 10 }}>
-        {(["dashboard", "tasks"] as const).map((t) => (
+        {(["requests", "tasks", "profile"] as const).map((t) => (
           <TouchableOpacity
             key={t}
             onPress={() => setProTab(t)}
@@ -2413,160 +2724,159 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
               padding: 10,
               alignItems: "center",
               borderRadius: 10,
-              marginRight: t === "dashboard" ? 8 : 0,
+              marginRight: t === "profile" ? 0 : 8,
               backgroundColor: proTab === t ? "#0a7cff" : card,
             }}
           >
-            <Text style={{ color: proTab === t ? "#ffffff" : text, fontWeight: "bold" }}>
-              {t === "dashboard" ? "Dashboard" : "Tasks board"}
-            </Text>
+            <Text style={{ color: proTab === t ? "#ffffff" : text, fontWeight: "bold" }}>{tabLabel(t)}</Text>
           </TouchableOpacity>
         ))}
       </View>
 
       {proTab === "tasks" ? (
         <ProTasks listing={listing} />
+      ) : proTab === "profile" ? (
+        <ScrollView
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View
+            style={{
+              backgroundColor: card,
+              padding: 16,
+              borderRadius: 12,
+              flexDirection: "row",
+              alignItems: "center",
+            }}
+          >
+            <TouchableOpacity onPress={changeAvatar}>
+              <Avatar url={listing.avatar_url} name={listing.name} size={64} />
+            </TouchableOpacity>
+            <View style={{ marginLeft: 14, flex: 1 }}>
+              <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>
+                {listing.name}
+                {listing.verified ? " ✅" : ""}
+              </Text>
+              <Text style={{ color: subtext }}>
+                {tradeLabel(listing)} · {ratingText(listing.rating, listing.review_count)}
+              </Text>
+              {listing.job_rating ? <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text> : null}
+              <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
+            </View>
+          </View>
+
+          <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+            <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Service area</Text>
+            <Text style={{ color: subtext, marginTop: 2, marginBottom: 10 }}>
+              Customers farther than this will not see you, and you will only get tasks and alerts inside it.
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+              {RADIUS_OPTIONS.map((km) => (
+                <TouchableOpacity
+                  key={km}
+                  onPress={() => changeRadius(km)}
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    borderRadius: 20,
+                    marginRight: 8,
+                    backgroundColor: listing.service_radius_km === km ? "#0a7cff" : bg === "#000000" ? "#2c2c2e" : "#e5e5ea",
+                  }}
+                >
+                  <Text style={{ color: listing.service_radius_km === km ? "#ffffff" : text }}>{km} km</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+
+          {!isComplete(verif) ? (
+            <VerificationUpload userId={userId} existing={verif} onDone={setVerif} />
+          ) : (
+            <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
+              <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Verification</Text>
+              <Text
+                style={{
+                  color: listing.verified ? "#30d158" : verif?.status === "rejected" ? "#ff453a" : "#ff9f0a",
+                  marginTop: 4,
+                }}
+              >
+                {listing.verified
+                  ? "Fully verified ✅"
+                  : verif?.status === "rejected"
+                  ? "Rejected. Please contact TaskMate support."
+                  : "Under review by the TaskMate admin"}
+              </Text>
+              <View style={{ flexDirection: "row", marginTop: 10 }}>
+                {proofImage("nrcFront")}
+                {proofImage("nrcBack", true)}
+              </View>
+              <View style={{ flexDirection: "row", marginTop: 6 }}>
+                {proofImage("selfieFront")}
+                {proofImage("selfieLeft")}
+                {proofImage("selfieRight", true)}
+              </View>
+              <Text style={{ color: subtext, marginTop: 8 }}>
+                Only you and the TaskMate admin can see these photos.
+              </Text>
+            </View>
+          )}
+
+          <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>My work</Text>
+          <Text style={{ color: subtext, marginBottom: 10 }}>
+            Show customers jobs you have finished. Press and hold a photo to remove it.
+          </Text>
+          <TextInput
+            value={caption}
+            onChangeText={setCaption}
+            placeholder="Caption (optional), e.g. Fixed a kitchen sink"
+            placeholderTextColor={subtext}
+            style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12 }}
+          />
+          <TouchableOpacity
+            onPress={addJobPhoto}
+            disabled={uploading}
+            style={{
+              backgroundColor: uploading ? "#6aa9f5" : "#0a7cff",
+              padding: 12,
+              borderRadius: 10,
+              alignItems: "center",
+              marginTop: 10,
+            }}
+          >
+            <Text style={{ color: "#ffffff", fontWeight: "bold" }}>
+              {uploading ? "Uploading..." : "+ Add a job photo"}
+            </Text>
+          </TouchableOpacity>
+
+          {portfolio.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+              {portfolio.map((p) => (
+                <TouchableOpacity key={p.id} onLongPress={() => removeJobPhoto(p)} style={{ marginRight: 10, width: 160 }}>
+                  <Image source={{ uri: p.image_url }} style={{ width: 160, height: 120, borderRadius: 10, backgroundColor: card }} />
+                  {p.caption ? (
+                    <Text style={{ color: subtext, marginTop: 4 }} numberOfLines={2}>
+                      {p.caption}
+                    </Text>
+                  ) : null}
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          )}
+        </ScrollView>
       ) : (
         <FlatList
-          data={requests}
+          data={sortedRequests}
           keyExtractor={(r) => r.id}
           refreshing={refreshing}
           onRefresh={() => {
             loadRequests(listing.id);
             loadPortfolio(listing.id);
           }}
-          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
           ListHeaderComponent={
-            <View style={{ marginBottom: 12 }}>
-              <View
-                style={{
-                  backgroundColor: card,
-                  padding: 16,
-                  borderRadius: 12,
-                  flexDirection: "row",
-                  alignItems: "center",
-                }}
-              >
-                <TouchableOpacity onPress={changeAvatar}>
-                  <Avatar url={listing.avatar_url} name={listing.name} size={64} />
-                </TouchableOpacity>
-                <View style={{ marginLeft: 14, flex: 1 }}>
-                  <Text style={{ color: text, fontSize: 18, fontWeight: "bold" }}>
-                    {listing.name}
-                    {listing.verified ? " ✅" : ""}
-                  </Text>
-                  <Text style={{ color: subtext }}>
-                    {tradeLabel(listing)} · {ratingText(listing.rating, listing.review_count)}
-                  </Text>
-                  {listing.job_rating ? (
-                    <Text style={{ color: subtext }}>🔧 Job quality {listing.job_rating}</Text>
-                  ) : null}
-                  <Text style={{ color: "#0a7cff", marginTop: 4 }}>Tap photo to change</Text>
-                </View>
-              </View>
-
-              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
-                <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Service area</Text>
-                <Text style={{ color: subtext, marginTop: 2, marginBottom: 10 }}>
-                  Customers farther than this will not see you, and you will only get tasks and alerts inside it.
-                </Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
-                  {RADIUS_OPTIONS.map((km) => (
-                    <TouchableOpacity
-                      key={km}
-                      onPress={() => changeRadius(km)}
-                      style={{
-                        paddingHorizontal: 16,
-                        paddingVertical: 8,
-                        borderRadius: 20,
-                        marginRight: 8,
-                        backgroundColor: listing.service_radius_km === km ? "#0a7cff" : bg === "#000000" ? "#2c2c2e" : "#e5e5ea",
-                      }}
-                    >
-                      <Text style={{ color: listing.service_radius_km === km ? "#ffffff" : text }}>{km} km</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </View>
-
-              {!isComplete(verif) ? (
-                <VerificationUpload userId={userId} existing={verif} onDone={setVerif} />
-              ) : (
-                <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginTop: 12 }}>
-                  <Text style={{ color: text, fontWeight: "bold", fontSize: 16 }}>Verification</Text>
-                  <Text
-                    style={{
-                      color: listing.verified ? "#30d158" : verif?.status === "rejected" ? "#ff453a" : "#ff9f0a",
-                      marginTop: 4,
-                    }}
-                  >
-                    {listing.verified
-                      ? "Fully verified ✅"
-                      : verif?.status === "rejected"
-                      ? "Rejected. Please contact TaskMate support."
-                      : "Under review by the TaskMate admin"}
-                  </Text>
-                  <View style={{ flexDirection: "row", marginTop: 10 }}>
-                    {proofImage("nrcFront")}
-                    {proofImage("nrcBack", true)}
-                  </View>
-                  <View style={{ flexDirection: "row", marginTop: 6 }}>
-                    {proofImage("selfieFront")}
-                    {proofImage("selfieLeft")}
-                    {proofImage("selfieRight", true)}
-                  </View>
-                  <Text style={{ color: subtext, marginTop: 8 }}>
-                    Only you and the TaskMate admin can see these photos.
-                  </Text>
-                </View>
-              )}
-
-              <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 20 }}>My work</Text>
-              <Text style={{ color: subtext, marginBottom: 10 }}>
-                Show customers jobs you have finished. Press and hold a photo to remove it.
-              </Text>
-              <TextInput
-                value={caption}
-                onChangeText={setCaption}
-                placeholder="Caption (optional), e.g. Fixed a kitchen sink"
-                placeholderTextColor={subtext}
-                style={{ backgroundColor: card, color: text, padding: 12, borderRadius: 12 }}
-              />
-              <TouchableOpacity
-                onPress={addJobPhoto}
-                disabled={uploading}
-                style={{
-                  backgroundColor: uploading ? "#6aa9f5" : "#0a7cff",
-                  padding: 12,
-                  borderRadius: 10,
-                  alignItems: "center",
-                  marginTop: 10,
-                }}
-              >
-                <Text style={{ color: "#ffffff", fontWeight: "bold" }}>
-                  {uploading ? "Uploading..." : "+ Add a job photo"}
-                </Text>
-              </TouchableOpacity>
-
-              {portfolio.length > 0 && (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-                  {portfolio.map((p) => (
-                    <TouchableOpacity key={p.id} onLongPress={() => removeJobPhoto(p)} style={{ marginRight: 10, width: 160 }}>
-                      <Image source={{ uri: p.image_url }} style={{ width: 160, height: 120, borderRadius: 10, backgroundColor: card }} />
-                      {p.caption ? (
-                        <Text style={{ color: subtext, marginTop: 4 }} numberOfLines={2}>
-                          {p.caption}
-                        </Text>
-                      ) : null}
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              )}
-
-              <Text style={{ color: text, fontSize: 18, fontWeight: "bold", marginTop: 24 }}>Requests</Text>
-              <Text style={{ color: subtext }}>Pull down to refresh. Keep this app open while you are on the way.</Text>
-            </View>
+            <Text style={{ color: subtext, marginBottom: 10 }}>
+              Waiting requests are shown first. Pull down to refresh. Keep this app open while you are on the way.
+            </Text>
           }
           ListEmptyComponent={
             <Text style={{ color: subtext, textAlign: "center", marginTop: 30 }}>No requests yet</Text>
@@ -2577,8 +2887,19 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                 ? distanceKm(listing.lat, listing.lng, item.customer_lat, item.customer_lng).toFixed(1)
                 : null;
             const info = statusInfo(item.status);
+            const waiting = item.status === "pending";
+            const active = item.status === "accepted" || item.status === "on_the_way" || item.status === "arrived";
             return (
-              <View style={{ backgroundColor: card, padding: 16, borderRadius: 12, marginBottom: 12 }}>
+              <View
+                style={{
+                  backgroundColor: card,
+                  padding: 16,
+                  borderRadius: 12,
+                  marginBottom: 12,
+                  borderWidth: waiting ? 2 : 0,
+                  borderColor: "#ff9f0a",
+                }}
+              >
                 <View style={{ flexDirection: "row", alignItems: "center" }}>
                   <Avatar url={item.customer_avatar_url} name={item.customer_name} size={40} />
                   <Text style={{ color: text, fontWeight: "bold", fontSize: 16, marginLeft: 10, flex: 1 }}>
@@ -2593,7 +2914,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                   {new Date(item.created_at).toLocaleString()}
                 </Text>
 
-                {item.status === "pending" && (
+                {waiting && (
                   <View style={{ flexDirection: "row", marginTop: 12 }}>
                     <TouchableOpacity
                       onPress={() => answer(item.id, "accepted")}
@@ -2637,6 +2958,15 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                     style={{ backgroundColor: "#30d158", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 12 }}
                   >
                     <Text style={{ color: "#ffffff", fontWeight: "bold" }}>Mark job as done</Text>
+                  </TouchableOpacity>
+                )}
+
+                {active && (
+                  <TouchableOpacity
+                    onPress={() => setJobMap(item)}
+                    style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+                  >
+                    <Text style={{ color: text, fontWeight: "bold" }}>📍 Location & directions</Text>
                   </TouchableOpacity>
                 )}
 
