@@ -10,6 +10,7 @@ import {
   Image,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   ScrollView,
   Text,
@@ -372,6 +373,116 @@ function Avatar({ url, name, size = 48 }: { url?: string | null; name?: string |
         {(name || "?").trim().charAt(0).toUpperCase()}
       </Text>
     </View>
+  );
+}
+
+// A button that opens a pop-up list of choices (used for the Pros and distance filters)
+function PickerButton({
+  buttonLabel,
+  title,
+  options,
+  value,
+  onSelect,
+  active,
+  style,
+}: {
+  buttonLabel: string;
+  title: string;
+  options: { value: string; label: string }[];
+  value: string;
+  onSelect: (v: string) => void;
+  active: boolean;
+  style?: object;
+}) {
+  const { isDark, text, subtext, card } = useTheme();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <TouchableOpacity
+        onPress={() => setOpen(true)}
+        style={[
+          {
+            flex: 1,
+            paddingVertical: 12,
+            paddingHorizontal: 14,
+            borderRadius: 12,
+            backgroundColor: active ? "#0a7cff" : card,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+          },
+          style,
+        ]}
+      >
+        <Text numberOfLines={1} style={{ color: active ? "#ffffff" : text, fontWeight: "bold", flex: 1 }}>
+          {buttonLabel}
+        </Text>
+        <Text style={{ color: active ? "#ffffff" : subtext, marginLeft: 8 }}>▾</Text>
+      </TouchableOpacity>
+
+      <Modal visible={open} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setOpen(false)}>
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setOpen(false)}
+          style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" }}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={{
+              backgroundColor: isDark ? "#1c1c1e" : "#ffffff",
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              maxHeight: "75%",
+              paddingTop: 18,
+              paddingBottom: 24,
+            }}
+          >
+            <Text style={{ color: text, fontSize: 18, fontWeight: "bold", paddingHorizontal: 20, marginBottom: 6 }}>
+              {title}
+            </Text>
+            <ScrollView>
+              {options.map((o) => {
+                const selected = o.value === value;
+                return (
+                  <TouchableOpacity
+                    key={o.value}
+                    onPress={() => {
+                      onSelect(o.value);
+                      setOpen(false);
+                    }}
+                    style={{
+                      paddingVertical: 14,
+                      paddingHorizontal: 20,
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: selected ? "#0a7cff" : text,
+                        fontSize: 16,
+                        fontWeight: selected ? "bold" : "normal",
+                      }}
+                    >
+                      {o.label}
+                    </Text>
+                    {selected ? <Text style={{ color: "#0a7cff", fontSize: 18 }}>✓</Text> : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+            <TouchableOpacity
+              onPress={() => setOpen(false)}
+              style={{ marginHorizontal: 20, marginTop: 8, padding: 14, borderRadius: 12, backgroundColor: card, alignItems: "center" }}
+            >
+              <Text style={{ color: text, fontWeight: "bold" }}>Close</Text>
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+    </>
   );
 }
 
@@ -3708,43 +3819,24 @@ function CustomerHome({
             style={{ backgroundColor: card, color: text, marginHorizontal: 16, padding: 12, borderRadius: 12 }}
           />
 
-          <View style={{ height: 60, marginTop: 12 }}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, alignItems: "center" }}>
-              {CATEGORIES.map((c) => (
-                <TouchableOpacity
-                  key={c}
-                  onPress={() => setCategory(c)}
-                  style={{
-                    paddingHorizontal: 14,
-                    paddingVertical: 8,
-                    borderRadius: 20,
-                    marginRight: 8,
-                    backgroundColor: category === c ? "#0a7cff" : card,
-                  }}
-                >
-                  <Text style={{ color: category === c ? "#ffffff" : text }}>{c}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-
-          <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 16, marginBottom: 10 }}>
-            <Text style={{ color: subtext, marginRight: 10 }}>Within</Text>
-            {RADIUS_OPTIONS.map((km) => (
-              <TouchableOpacity
-                key={km}
-                onPress={() => setMaxKm(km)}
-                style={{
-                  paddingHorizontal: 14,
-                  paddingVertical: 6,
-                  borderRadius: 16,
-                  marginRight: 8,
-                  backgroundColor: maxKm === km ? "#0a7cff" : card,
-                }}
-              >
-                <Text style={{ color: maxKm === km ? "#ffffff" : text }}>{km} km</Text>
-              </TouchableOpacity>
-            ))}
+          <View style={{ flexDirection: "row", marginHorizontal: 16, marginTop: 12, marginBottom: 10 }}>
+            <PickerButton
+              buttonLabel={category === "All" ? "Pros" : `Pros: ${category}`}
+              title="Choose the type of pro"
+              options={CATEGORIES.map((c) => ({ value: c, label: c === "All" ? "All pros" : c }))}
+              value={category}
+              onSelect={setCategory}
+              active={category !== "All"}
+              style={{ marginRight: 8 }}
+            />
+            <PickerButton
+              buttonLabel={`Within ${maxKm} km`}
+              title="How far should we look?"
+              options={RADIUS_OPTIONS.map((km) => ({ value: String(km), label: `Within ${km} km` }))}
+              value={String(maxKm)}
+              onSelect={(v) => setMaxKm(Number(v))}
+              active={false}
+            />
           </View>
 
           {category !== "All" && (
