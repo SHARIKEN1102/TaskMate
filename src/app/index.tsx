@@ -861,14 +861,16 @@ ${MAP_HEAD}
 
 // ---------- Auth ----------
 
-function AuthScreen() {
+function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }) {
   const { bg, text, subtext, card } = useTheme();
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
+  const [resetStep, setResetStep] = useState<"email" | "code">("email");
   const [role, setRole] = useState<"customer" | "pro">("customer");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit() {
@@ -902,7 +904,139 @@ function AuthScreen() {
     setBusy(false);
   }
 
+  // Forgot password, step 1: email a code to the person
+  async function sendResetCode() {
+    if (!email.trim()) {
+      Alert.alert("Enter your email", "Type the email address you used to create your account.");
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not send the code", error.message);
+      return;
+    }
+    setCode("");
+    setResetStep("code");
+    Alert.alert(
+      "Check your email",
+      `We sent a code to ${email.trim()}. It can take a minute to arrive. Please also look in your spam folder.`
+    );
+  }
+
+  // Forgot password, step 2: check the code. The app then asks for the new password.
+  async function confirmResetCode() {
+    if (!code.trim()) {
+      Alert.alert("Enter the code", "Type the code from the email we sent you.");
+      return;
+    }
+    setBusy(true);
+    onResetStart(true);
+    const { error } = await supabase.auth.verifyOtp({
+      email: email.trim(),
+      token: code.trim(),
+      type: "recovery",
+    });
+    if (error) {
+      onResetStart(false);
+      setBusy(false);
+      Alert.alert("Code not accepted", "The code is wrong or has expired. Check it, or go back and ask for a new code.");
+      return;
+    }
+    setBusy(false);
+  }
+
+  function openForgot() {
+    setMode("forgot");
+    setResetStep("email");
+    setCode("");
+  }
+
   const inputStyle = { backgroundColor: card, color: text, padding: 14, borderRadius: 12, marginBottom: 12 };
+
+  if (mode === "forgot") {
+    return (
+      <ScrollView
+        style={{ flex: 1, backgroundColor: bg }}
+        contentContainerStyle={{ paddingTop: 90, paddingHorizontal: 20, paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={{ fontSize: 36, fontWeight: "bold", color: text }}>TaskMate</Text>
+        <Text style={{ color: subtext, marginBottom: 28 }}>Reset your password</Text>
+
+        {resetStep === "email" ? (
+          <>
+            <Text style={{ color: subtext, marginBottom: 14 }}>
+              Enter the email you signed up with and we will send you a code to reset your password.
+            </Text>
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="Email"
+              placeholderTextColor={subtext}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              style={inputStyle}
+            />
+            <TouchableOpacity
+              onPress={sendResetCode}
+              disabled={busy}
+              style={{
+                backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+                padding: 16,
+                borderRadius: 12,
+                alignItems: "center",
+                marginTop: 4,
+              }}
+            >
+              <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+                {busy ? "Please wait..." : "Send code"}
+              </Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            <Text style={{ color: subtext, marginBottom: 14 }}>
+              We sent a code to {email.trim()}. Type it below. If you cannot find the email, check your spam folder.
+            </Text>
+            <TextInput
+              value={code}
+              onChangeText={setCode}
+              placeholder="Code from the email"
+              placeholderTextColor={subtext}
+              keyboardType="number-pad"
+              maxLength={10}
+              autoCapitalize="none"
+              style={inputStyle}
+            />
+            <TouchableOpacity
+              onPress={confirmResetCode}
+              disabled={busy}
+              style={{
+                backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+                padding: 16,
+                borderRadius: 12,
+                alignItems: "center",
+                marginTop: 4,
+              }}
+            >
+              <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
+                {busy ? "Please wait..." : "Continue"}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={sendResetCode} disabled={busy} style={{ marginTop: 20 }}>
+              <Text style={{ color: "#0a7cff", textAlign: "center" }}>Send a new code</Text>
+            </TouchableOpacity>
+          </>
+        )}
+
+        <TouchableOpacity onPress={() => setMode("login")} style={{ marginTop: 20 }}>
+          <Text style={{ color: subtext, textAlign: "center" }}>← Back to log in</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView
@@ -976,6 +1110,12 @@ function AuthScreen() {
         style={inputStyle}
       />
 
+      {mode === "login" && (
+        <TouchableOpacity onPress={openForgot} style={{ alignSelf: "flex-end", marginBottom: 8 }}>
+          <Text style={{ color: "#0a7cff" }}>Forgot password?</Text>
+        </TouchableOpacity>
+      )}
+
       <TouchableOpacity
         onPress={submit}
         disabled={busy}
@@ -996,6 +1136,88 @@ function AuthScreen() {
         <Text style={{ color: "#0a7cff", textAlign: "center" }}>
           {mode === "login" ? "New here? Create an account" : "Already have an account? Log in"}
         </Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
+// Shown after the reset code is accepted: the person chooses a new password
+function NewPasswordScreen({ onDone }: { onDone: () => void }) {
+  const { bg, text, subtext, card } = useTheme();
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save() {
+    if (password.length < 6) {
+      Alert.alert("Password too short", "Please use at least 6 characters.");
+      return;
+    }
+    if (password !== confirm) {
+      Alert.alert("Passwords do not match", "Type the same new password in both boxes.");
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase.auth.updateUser({ password });
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not change password", error.message);
+      return;
+    }
+    Alert.alert("Password changed ✅", "Your new password is saved. You are now logged in.");
+    onDone();
+  }
+
+  async function cancel() {
+    await supabase.auth.signOut();
+    onDone();
+  }
+
+  const inputStyle = { backgroundColor: card, color: text, padding: 14, borderRadius: 12, marginBottom: 12 };
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: bg }}
+      contentContainerStyle={{ paddingTop: 100, paddingHorizontal: 20, paddingBottom: 40 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Text style={{ fontSize: 28, fontWeight: "bold", color: text }}>Choose a new password</Text>
+      <Text style={{ color: subtext, marginTop: 8, marginBottom: 20 }}>
+        Your code was accepted. Type the new password you want to use.
+      </Text>
+      <TextInput
+        value={password}
+        onChangeText={setPassword}
+        placeholder="New password (at least 6 characters)"
+        placeholderTextColor={subtext}
+        secureTextEntry
+        autoCapitalize="none"
+        style={inputStyle}
+      />
+      <TextInput
+        value={confirm}
+        onChangeText={setConfirm}
+        placeholder="Type it again"
+        placeholderTextColor={subtext}
+        secureTextEntry
+        autoCapitalize="none"
+        style={inputStyle}
+      />
+      <TouchableOpacity
+        onPress={save}
+        disabled={busy}
+        style={{
+          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
+          padding: 16,
+          borderRadius: 12,
+          alignItems: "center",
+          marginTop: 4,
+        }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>{busy ? "Saving..." : "Save new password"}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity onPress={cancel} style={{ marginTop: 20 }}>
+        <Text style={{ color: subtext, textAlign: "center" }}>Cancel</Text>
       </TouchableOpacity>
     </ScrollView>
   );
@@ -3947,6 +4169,8 @@ export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminMode, setAdminMode] = useState(true);
+  // True while someone is resetting a forgotten password (after the emailed code is accepted)
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -3975,6 +4199,10 @@ export default function App() {
     supabase.rpc("is_admin").then(({ data }) => setIsAdmin(data === true));
   }, [session?.user.id]);
 
+  if (session && resetting) {
+    return <NewPasswordScreen onDone={() => setResetting(false)} />;
+  }
+
   if (!ready || (session && !profile)) {
     return (
       <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: bg }}>
@@ -3983,7 +4211,7 @@ export default function App() {
     );
   }
 
-  if (!session || !profile) return <AuthScreen />;
+  if (!session || !profile) return <AuthScreen onResetStart={setResetting} />;
 
   if (profile.suspended && !isAdmin) return <SuspendedScreen />;
 
