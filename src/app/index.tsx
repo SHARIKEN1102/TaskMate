@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@supabase/supabase-js";
@@ -19,6 +20,7 @@ import {
   Vibration,
   View,
   useColorScheme,
+  useWindowDimensions,
   type AlertButton,
 } from "react-native";
 import AdminPanel from "../components/AdminPanel";
@@ -900,8 +902,375 @@ ${MAP_HEAD}
 
 // ---------- Auth ----------
 
+// ---------- Login screen look (follows the phone's light / dark setting) ----------
+
+const LOGO_IMAGE = require("../../assets/images/login-logo.png");
+const LOGO_RATIO = 1.254;
+const HERO_PHOTOS = [
+  require("../../assets/images/hero-electrician.jpg"),
+  require("../../assets/images/hero-plumber.jpg"),
+  require("../../assets/images/hero-mechanic.jpg"),
+  require("../../assets/images/hero-carpenter.jpg"),
+  require("../../assets/images/hero-painter.jpg"),
+  require("../../assets/images/hero-cleaner.jpg"),
+];
+const SCRIPT_FONT = Platform.select({ ios: "Snell Roundhand", android: "cursive", default: "cursive" });
+
+type IconName = keyof typeof Ionicons.glyphMap;
+
+const AUTH_CHIPS: { label: string; icon: IconName }[] = [
+  { label: "Electricians", icon: "flash-outline" },
+  { label: "Plumbers", icon: "water-outline" },
+  { label: "Mechanics", icon: "construct-outline" },
+  { label: "Carpenters", icon: "hammer-outline" },
+  { label: "Painters", icon: "brush-outline" },
+  { label: "Cleaners", icon: "sparkles-outline" },
+];
+
+function useAuthColors() {
+  const isDark = useColorScheme() === "dark";
+  return isDark
+    ? {
+        isDark,
+        page: "#0a1222",
+        card: "#121c33",
+        text: "#ffffff",
+        sub: "#a6b4d1",
+        inputBg: "#0d1730",
+        inputBorder: "#2a3a5e",
+        placeholder: "#6f82a8",
+        blue: "#1f7aff",
+        blueDisabled: "#3a5f9e",
+        blueText: "#5aa2ff",
+        chipBg: "#17233f",
+        note: "#16223e",
+        deco: "#12203d",
+        dot: "#2a3f6e",
+        divider: "#2a3a5e",
+      }
+    : {
+        isDark,
+        page: "#eaf3fd",
+        card: "#ffffff",
+        text: "#0b1b3f",
+        sub: "#5d6f93",
+        inputBg: "#f7faff",
+        inputBorder: "#cfdcf3",
+        placeholder: "#8a9bbd",
+        blue: "#0a6cff",
+        blueDisabled: "#7fb0ff",
+        blueText: "#0a6cff",
+        chipBg: "#dce9fb",
+        note: "#e8f1fd",
+        deco: "#d6e6fb",
+        dot: "#b9d1f5",
+        divider: "#d6e0f2",
+      };
+}
+
+function AuthField({
+  label,
+  icon,
+  value,
+  onChangeText,
+  placeholder,
+  secure,
+  keyboardType,
+  autoCapitalize,
+  maxLength,
+}: {
+  label: string;
+  icon: IconName;
+  value: string;
+  onChangeText: (t: string) => void;
+  placeholder: string;
+  secure?: boolean;
+  keyboardType?: "default" | "email-address" | "phone-pad" | "number-pad";
+  autoCapitalize?: "none" | "sentences" | "words" | "characters";
+  maxLength?: number;
+}) {
+  const c = useAuthColors();
+  const [hidden, setHidden] = useState(!!secure);
+  return (
+    <View style={{ marginBottom: 14 }}>
+      <Text style={{ color: c.text, fontWeight: "bold", marginBottom: 6 }}>{label}</Text>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          backgroundColor: c.inputBg,
+          borderWidth: 1,
+          borderColor: c.inputBorder,
+          borderRadius: 14,
+          paddingHorizontal: 12,
+        }}
+      >
+        <Ionicons name={icon} size={20} color={c.sub} />
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={c.placeholder}
+          secureTextEntry={!!secure && hidden}
+          keyboardType={keyboardType}
+          autoCapitalize={autoCapitalize ?? "none"}
+          maxLength={maxLength}
+          style={
+            {
+              flex: 1,
+              color: c.text,
+              paddingVertical: 14,
+              paddingHorizontal: 10,
+              fontSize: 15,
+              ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
+            } as any
+          }
+        />
+        {secure ? (
+          <TouchableOpacity onPress={() => setHidden(!hidden)}>
+            <Ionicons name={hidden ? "eye-outline" : "eye-off-outline"} size={20} color={c.sub} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function AuthButton({
+  label,
+  icon,
+  onPress,
+  disabled,
+  outline,
+}: {
+  label: string;
+  icon?: IconName;
+  onPress: () => void;
+  disabled?: boolean;
+  outline?: boolean;
+}) {
+  const c = useAuthColors();
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      disabled={disabled}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        paddingVertical: 15,
+        borderRadius: 14,
+        backgroundColor: outline ? "transparent" : disabled ? c.blueDisabled : c.blue,
+        borderWidth: outline ? 1.5 : 0,
+        borderColor: c.blueText,
+      }}
+    >
+      {icon ? <Ionicons name={icon} size={20} color={outline ? c.blueText : "#ffffff"} /> : null}
+      <Text
+        style={{
+          marginLeft: icon ? 8 : 0,
+          fontSize: 16,
+          fontWeight: "bold",
+          color: outline ? c.blueText : "#ffffff",
+        }}
+      >
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+function AuthDivider() {
+  const c = useAuthColors();
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", marginVertical: 14 }}>
+      <View style={{ flex: 1, height: 1, backgroundColor: c.divider }} />
+      <Text style={{ color: c.sub, marginHorizontal: 12, fontWeight: "bold", fontSize: 12 }}>OR</Text>
+      <View style={{ flex: 1, height: 1, backgroundColor: c.divider }} />
+    </View>
+  );
+}
+
+function AuthSecureNote() {
+  const c = useAuthColors();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: c.note,
+        borderRadius: 14,
+        padding: 12,
+        marginTop: 16,
+      }}
+    >
+      <View
+        style={{
+          width: 38,
+          height: 38,
+          borderRadius: 19,
+          backgroundColor: c.chipBg,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Ionicons name="shield-checkmark" size={20} color={c.blueText} />
+      </View>
+      <View style={{ flex: 1, marginLeft: 10 }}>
+        <Text style={{ color: c.text, fontWeight: "bold", fontSize: 13 }}>Your data is secure with Supabase</Text>
+        <Text style={{ color: c.sub, fontSize: 12, marginTop: 2 }}>
+          We use industry-standard security to protect your information.
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function AuthChips({ center }: { center?: boolean }) {
+  const c = useAuthColors();
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: center ? "center" : "flex-start" }}>
+      {AUTH_CHIPS.map((ch) => (
+        <View key={ch.label} style={{ width: center ? "33.33%" : undefined, padding: 4 }}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: c.chipBg,
+              borderRadius: 20,
+              paddingHorizontal: 10,
+              paddingVertical: 9,
+            }}
+          >
+            <Ionicons name={ch.icon} size={15} color={c.blueText} />
+            <Text numberOfLines={1} style={{ color: c.text, fontWeight: "600", marginLeft: 5, fontSize: 12 }}>
+              {ch.label}
+            </Text>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function AuthLogo({ width }: { width: number }) {
+  return (
+    <View style={{ backgroundColor: "#ffffff", borderRadius: 18, padding: 8 }}>
+      <Image source={LOGO_IMAGE} resizeMode="contain" style={{ width, height: width / LOGO_RATIO }} />
+    </View>
+  );
+}
+
+// The page around the login card. Phone: one column. Computer browser: photos on the left, card on the right.
+function AuthShell({ children }: { children: ReactNode }) {
+  const c = useAuthColors();
+  const { width } = useWindowDimensions();
+  const wide = Platform.OS === "web" && width >= 900;
+
+  const card = (
+    <View
+      style={{
+        backgroundColor: c.card,
+        borderRadius: 24,
+        padding: 22,
+        shadowColor: "#0a3a8f",
+        shadowOpacity: c.isDark ? 0 : 0.12,
+        shadowRadius: 18,
+        shadowOffset: { width: 0, height: 8 },
+        elevation: c.isDark ? 0 : 6,
+        borderWidth: c.isDark ? 1 : 0,
+        borderColor: c.inputBorder,
+      }}
+    >
+      {children}
+    </View>
+  );
+
+  if (wide) {
+    return (
+      <View style={{ flex: 1, flexDirection: "row", backgroundColor: c.page }}>
+        <ScrollView style={{ flex: 1.2 }} contentContainerStyle={{ padding: 40, paddingBottom: 60 }}>
+          <View style={{ alignSelf: "flex-start" }}>
+            <AuthLogo width={150} />
+          </View>
+          <Text style={{ fontSize: 46, fontWeight: "800", color: c.text, marginTop: 36, lineHeight: 52 }}>
+            Find the right hands{"\n"}
+            <Text style={{ color: c.blueText }}>for every job.</Text>
+          </Text>
+          <Text style={{ color: c.sub, fontSize: 18, marginTop: 12, marginBottom: 20 }}>
+            Connect with trusted local professionals and get things done.
+          </Text>
+          <AuthChips />
+          <View style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 24, marginHorizontal: -6 }}>
+            {HERO_PHOTOS.map((photo, i) => (
+              <View key={i} style={{ width: "33.33%", padding: 6 }}>
+                <View style={{ borderRadius: 16, overflow: "hidden", aspectRatio: 0.9, backgroundColor: c.chipBg }}>
+                  <Image source={photo} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
+                </View>
+              </View>
+            ))}
+          </View>
+          <Text style={{ color: c.blueText, fontSize: 22, marginTop: 18, fontFamily: SCRIPT_FONT, fontStyle: "italic" }}>
+            Real People. Real Skills. Real Solutions.
+          </Text>
+        </ScrollView>
+        <ScrollView
+          style={{ flex: 0.9 }}
+          contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 32 }}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={{ width: "100%", maxWidth: 460, alignSelf: "center" }}>{card}</View>
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: c.page }}>
+      <View
+        pointerEvents="none"
+        style={{ position: "absolute", top: 60, left: -70, width: 150, height: 240, borderRadius: 120, backgroundColor: c.deco }}
+      />
+      <View pointerEvents="none" style={{ position: "absolute", top: 90, right: 22, width: 60, flexDirection: "row", flexWrap: "wrap" }}>
+        {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+          <View key={n} style={{ width: 6, height: 6, borderRadius: 3, margin: 6, backgroundColor: c.dot }} />
+        ))}
+      </View>
+      <View
+        pointerEvents="none"
+        style={{ position: "absolute", bottom: -130, left: -60, right: -60, height: 200, borderRadius: 300, backgroundColor: c.blue, opacity: 0.85 }}
+      />
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingTop: 56, paddingHorizontal: 16, paddingBottom: 60 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={{ alignItems: "center" }}>
+          <AuthLogo width={190} />
+        </View>
+        <Text
+          style={{
+            fontSize: 30,
+            fontWeight: "800",
+            color: c.text,
+            textAlign: "center",
+            lineHeight: 36,
+            marginTop: 18,
+            marginBottom: 14,
+          }}
+        >
+          Find the right hands for <Text style={{ color: c.blueText }}>every job.</Text>
+        </Text>
+        <AuthChips center />
+        <View style={{ marginTop: 22 }}>{card}</View>
+      </ScrollView>
+    </View>
+  );
+}
+
 function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }) {
-  const { bg, text, subtext, card } = useTheme();
+  const c = useAuthColors();
   const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
   const [resetStep, setResetStep] = useState<"email" | "code">("email");
   const [role, setRole] = useState<"customer" | "pro">("customer");
@@ -992,191 +1361,152 @@ function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }
     setCode("");
   }
 
-  const inputStyle = { backgroundColor: card, color: text, padding: 14, borderRadius: 12, marginBottom: 12 };
+  const title = (text: string, sub: string) => (
+    <>
+      <Text style={{ color: c.text, fontSize: 30, fontWeight: "800" }}>{text}</Text>
+      <Text style={{ color: c.sub, fontSize: 15, marginTop: 4, marginBottom: 20 }}>{sub}</Text>
+    </>
+  );
 
   if (mode === "forgot") {
     return (
-      <ScrollView
-        style={{ flex: 1, backgroundColor: bg }}
-        contentContainerStyle={{ paddingTop: 90, paddingHorizontal: 20, paddingBottom: 40 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Text style={{ fontSize: 36, fontWeight: "bold", color: text }}>TaskMate</Text>
-        <Text style={{ color: subtext, marginBottom: 28 }}>Reset your password</Text>
-
+      <AuthShell>
+        {title(
+          "Reset your password",
+          resetStep === "email"
+            ? "Enter the email you signed up with and we will send you a code."
+            : `We sent a code to ${email.trim()}. If you cannot find it, check your spam folder.`
+        )}
         {resetStep === "email" ? (
           <>
-            <Text style={{ color: subtext, marginBottom: 14 }}>
-              Enter the email you signed up with and we will send you a code to reset your password.
-            </Text>
-            <TextInput
+            <AuthField
+              label="Email address"
+              icon="mail-outline"
               value={email}
               onChangeText={setEmail}
-              placeholder="Email"
-              placeholderTextColor={subtext}
-              autoCapitalize="none"
+              placeholder="Enter your email address"
               keyboardType="email-address"
-              style={inputStyle}
             />
-            <TouchableOpacity
-              onPress={sendResetCode}
-              disabled={busy}
-              style={{
-                backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
-                padding: 16,
-                borderRadius: 12,
-                alignItems: "center",
-                marginTop: 4,
-              }}
-            >
-              <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
-                {busy ? "Please wait..." : "Send code"}
-              </Text>
-            </TouchableOpacity>
+            <AuthButton label={busy ? "Please wait..." : "Send code"} icon="paper-plane-outline" onPress={sendResetCode} disabled={busy} />
           </>
         ) : (
           <>
-            <Text style={{ color: subtext, marginBottom: 14 }}>
-              We sent a code to {email.trim()}. Type it below. If you cannot find the email, check your spam folder.
-            </Text>
-            <TextInput
+            <AuthField
+              label="Code from the email"
+              icon="keypad-outline"
               value={code}
               onChangeText={setCode}
-              placeholder="Code from the email"
-              placeholderTextColor={subtext}
+              placeholder="Enter the code"
               keyboardType="number-pad"
               maxLength={10}
-              autoCapitalize="none"
-              style={inputStyle}
             />
-            <TouchableOpacity
-              onPress={confirmResetCode}
-              disabled={busy}
-              style={{
-                backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
-                padding: 16,
-                borderRadius: 12,
-                alignItems: "center",
-                marginTop: 4,
-              }}
-            >
-              <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
-                {busy ? "Please wait..." : "Continue"}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={sendResetCode} disabled={busy} style={{ marginTop: 20 }}>
-              <Text style={{ color: "#0a7cff", textAlign: "center" }}>Send a new code</Text>
+            <AuthButton label={busy ? "Please wait..." : "Continue"} icon="arrow-forward-outline" onPress={confirmResetCode} disabled={busy} />
+            <TouchableOpacity onPress={sendResetCode} disabled={busy} style={{ marginTop: 16 }}>
+              <Text style={{ color: c.blueText, textAlign: "center", fontWeight: "bold" }}>Send a new code</Text>
             </TouchableOpacity>
           </>
         )}
-
-        <TouchableOpacity onPress={() => setMode("login")} style={{ marginTop: 20 }}>
-          <Text style={{ color: subtext, textAlign: "center" }}>← Back to log in</Text>
+        <TouchableOpacity onPress={() => setMode("login")} style={{ marginTop: 18 }}>
+          <Text style={{ color: c.sub, textAlign: "center" }}>← Back to log in</Text>
         </TouchableOpacity>
-      </ScrollView>
+        <AuthSecureNote />
+      </AuthShell>
+    );
+  }
+
+  if (mode === "signup") {
+    return (
+      <AuthShell>
+        {title("Create your account", "Join TaskMate today.")}
+        <View style={{ flexDirection: "row", marginBottom: 16 }}>
+          {(["customer", "pro"] as const).map((r) => (
+            <TouchableOpacity
+              key={r}
+              onPress={() => setRole(r)}
+              style={{
+                flex: 1,
+                paddingVertical: 12,
+                alignItems: "center",
+                borderRadius: 12,
+                marginRight: r === "customer" ? 8 : 0,
+                backgroundColor: role === r ? c.blue : c.inputBg,
+                borderWidth: 1,
+                borderColor: role === r ? c.blue : c.inputBorder,
+              }}
+            >
+              <Text style={{ color: role === r ? "#ffffff" : c.text, fontWeight: "bold" }}>
+                {r === "customer" ? "I need a pro" : "I am a pro"}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <AuthField
+          label="Full name"
+          icon="person-outline"
+          value={fullName}
+          onChangeText={setFullName}
+          placeholder="Enter your full name"
+          autoCapitalize="words"
+        />
+        <AuthField
+          label="Phone number"
+          icon="call-outline"
+          value={phone}
+          onChangeText={setPhone}
+          placeholder="e.g. 0977 123 456"
+          keyboardType="phone-pad"
+        />
+        <AuthField
+          label="Email address"
+          icon="mail-outline"
+          value={email}
+          onChangeText={setEmail}
+          placeholder="Enter your email address"
+          keyboardType="email-address"
+        />
+        <AuthField
+          label="Password"
+          icon="lock-closed-outline"
+          value={password}
+          onChangeText={setPassword}
+          placeholder="At least 6 characters"
+          secure
+        />
+        <AuthButton label={busy ? "Please wait..." : "Sign up"} icon="person-add-outline" onPress={submit} disabled={busy} />
+        <AuthDivider />
+        <AuthButton label="I already have an account" icon="log-in-outline" outline onPress={() => setMode("login")} />
+        <AuthSecureNote />
+      </AuthShell>
     );
   }
 
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: bg }}
-      contentContainerStyle={{ paddingTop: 90, paddingHorizontal: 20, paddingBottom: 40 }}
-      keyboardShouldPersistTaps="handled"
-    >
-      <Text style={{ fontSize: 36, fontWeight: "bold", color: text }}>TaskMate</Text>
-      <Text style={{ color: subtext, marginBottom: 28 }}>Find trusted pros near you</Text>
-
-      <Text style={{ fontSize: 20, fontWeight: "bold", color: text, marginBottom: 14 }}>
-        {mode === "login" ? "Log in" : "Create your account"}
-      </Text>
-
-      {mode === "signup" && (
-        <>
-          <View style={{ flexDirection: "row", marginBottom: 12 }}>
-            {(["customer", "pro"] as const).map((r) => (
-              <TouchableOpacity
-                key={r}
-                onPress={() => setRole(r)}
-                style={{
-                  flex: 1,
-                  padding: 12,
-                  alignItems: "center",
-                  borderRadius: 10,
-                  marginRight: r === "customer" ? 8 : 0,
-                  backgroundColor: role === r ? "#0a7cff" : card,
-                }}
-              >
-                <Text style={{ color: role === r ? "#ffffff" : text, fontWeight: "bold" }}>
-                  {r === "customer" ? "I need a pro" : "I am a pro"}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <TextInput
-            value={fullName}
-            onChangeText={setFullName}
-            placeholder="Full name"
-            placeholderTextColor={subtext}
-            style={inputStyle}
-          />
-          <TextInput
-            value={phone}
-            onChangeText={setPhone}
-            placeholder="Phone number, e.g. 0977 123 456"
-            placeholderTextColor={subtext}
-            keyboardType="phone-pad"
-            style={inputStyle}
-          />
-        </>
-      )}
-
-      <TextInput
+    <AuthShell>
+      {title("Welcome back!", "Log in to your TaskMate account.")}
+      <AuthField
+        label="Email address"
+        icon="mail-outline"
         value={email}
         onChangeText={setEmail}
-        placeholder="Email"
-        placeholderTextColor={subtext}
-        autoCapitalize="none"
+        placeholder="Enter your email address"
         keyboardType="email-address"
-        style={inputStyle}
       />
-      <TextInput
+      <AuthField
+        label="Password"
+        icon="lock-closed-outline"
         value={password}
         onChangeText={setPassword}
-        placeholder="Password (at least 6 characters)"
-        placeholderTextColor={subtext}
-        secureTextEntry
-        autoCapitalize="none"
-        style={inputStyle}
+        placeholder="Enter your password"
+        secure
       />
-
-      {mode === "login" && (
-        <TouchableOpacity onPress={openForgot} style={{ alignSelf: "flex-end", marginBottom: 8 }}>
-          <Text style={{ color: "#0a7cff" }}>Forgot password?</Text>
-        </TouchableOpacity>
-      )}
-
-      <TouchableOpacity
-        onPress={submit}
-        disabled={busy}
-        style={{
-          backgroundColor: busy ? "#6aa9f5" : "#0a7cff",
-          padding: 16,
-          borderRadius: 12,
-          alignItems: "center",
-          marginTop: 4,
-        }}
-      >
-        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold" }}>
-          {busy ? "Please wait..." : mode === "login" ? "Log in" : "Sign up"}
-        </Text>
+      <TouchableOpacity onPress={openForgot} style={{ alignSelf: "flex-end", marginBottom: 16 }}>
+        <Text style={{ color: c.blueText, fontWeight: "bold" }}>Forgot password?</Text>
       </TouchableOpacity>
-
-      <TouchableOpacity onPress={() => setMode(mode === "login" ? "signup" : "login")} style={{ marginTop: 20 }}>
-        <Text style={{ color: "#0a7cff", textAlign: "center" }}>
-          {mode === "login" ? "New here? Create an account" : "Already have an account? Log in"}
-        </Text>
-      </TouchableOpacity>
-    </ScrollView>
+      <AuthButton label={busy ? "Please wait..." : "Log in"} icon="log-in-outline" onPress={submit} disabled={busy} />
+      <AuthDivider />
+      <AuthButton label="Create an account" icon="person-add-outline" outline onPress={() => setMode("signup")} />
+      <AuthSecureNote />
+    </AuthShell>
   );
 }
 
@@ -4184,7 +4514,7 @@ function CustomerHome({
 
 // ---------- App ----------
 
-function AppInner() {
+function AppInner({ onAuthScreen }: { onAuthScreen: (value: boolean) => void }) {
   const { bg, subtext } = useTheme();
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
@@ -4220,6 +4550,11 @@ function AppInner() {
     })();
     supabase.rpc("is_admin").then(({ data }) => setIsAdmin(data === true));
   }, [session?.user.id]);
+
+  // Tell the web page when the login screen is showing so it can use the full width
+  useEffect(() => {
+    onAuthScreen(!session);
+  }, [session]);
 
   if (session && resetting) {
     return <NewPasswordScreen onDone={() => setResetting(false)} />;
@@ -4284,20 +4619,21 @@ function AppInner() {
 }
 
 // On a computer browser, keep the app a phone-sized column in the middle of the screen
-function WebShell({ children }: { children: ReactNode }) {
+function WebShell({ children, full }: { children: ReactNode; full: boolean }) {
   const { bg } = useTheme();
   if (Platform.OS !== "web") return <>{children}</>;
   return (
     <View style={{ flex: 1, backgroundColor: bg, alignItems: "center" }}>
-      <View style={{ flex: 1, width: "100%", maxWidth: 560 }}>{children}</View>
+      <View style={{ flex: 1, width: "100%", maxWidth: full ? undefined : 560 }}>{children}</View>
     </View>
   );
 }
 
 export default function App() {
+  const [authScreen, setAuthScreen] = useState(true);
   return (
-    <WebShell>
-      <AppInner />
+    <WebShell full={authScreen}>
+      <AppInner onAuthScreen={setAuthScreen} />
     </WebShell>
   );
 }
