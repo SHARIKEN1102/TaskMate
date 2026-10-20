@@ -19,7 +19,7 @@
       "package": "com.taskmate.zambia"
     },
     "web": {
-      "output": "static",
+      "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [

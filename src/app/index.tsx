@@ -3,15 +3,15 @@ import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@supabase/supabase-js";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Alert,
   FlatList,
   Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
   Platform,
+  Alert as RNAlert,
   ScrollView,
   Text,
   TextInput,
@@ -19,9 +19,10 @@ import {
   Vibration,
   View,
   useColorScheme,
+  type AlertButton,
 } from "react-native";
-import { WebView } from "react-native-webview";
 import AdminPanel from "../components/AdminPanel";
+import LeafletMap, { type MapHandle } from "../components/LeafletMap";
 
 const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
 const SUPABASE_KEY = "sb_publishable__hs5cjRg1XbGl2auJQWMfg_VY2M0thO";
@@ -33,6 +34,30 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
     detectSessionInUrl: false,
   },
 });
+
+// Pop-up messages: normal phone pop-ups on the app, browser pop-ups on the web
+const Alert = {
+  alert(title: string, message?: string, buttons?: AlertButton[]) {
+    if (Platform.OS !== "web") {
+      RNAlert.alert(title, message, buttons);
+      return;
+    }
+    const w = globalThis as any;
+    const text = message ? `${title}\n\n${message}` : title;
+    if (!buttons || buttons.length <= 1) {
+      w.alert(text);
+      if (buttons && buttons[0] && buttons[0].onPress) buttons[0].onPress();
+      return;
+    }
+    const cancel = buttons.find((b) => b.style === "cancel");
+    const action = buttons.find((b) => b.style !== "cancel");
+    if (w.confirm(text)) {
+      if (action && action.onPress) action.onPress();
+    } else if (cancel && cancel.onPress) {
+      cancel.onPress();
+    }
+  },
+};
 
 type DbPro = {
   id: string;
@@ -317,6 +342,13 @@ async function pickImage(mode: "square" | "wide" | "free") {
 
 // Opens the camera directly (no gallery), using the front camera
 async function takeLivePhoto() {
+  if (Platform.OS === "web") {
+    Alert.alert(
+      "Use the TaskMate app",
+      "Verification photos must be taken live with the TaskMate Android app. Please open the app on your phone to finish verification."
+    );
+    return null;
+  }
   const perm = await ImagePicker.requestCameraPermissionsAsync();
   if (!perm.granted) {
     Alert.alert("Camera needed", "Please allow camera access to take your verification photos.");
@@ -711,6 +743,8 @@ const MAP_HEAD = `<meta name="viewport" content="width=device-width, initial-sca
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
 <style>html, body, #map { height: 100%; margin: 0; }</style>`;
 
+const MAP_SEND = `function sendToApp(msg) { if (window.ReactNativeWebView) { window.ReactNativeWebView.postMessage(String(msg)); } else { window.parent.postMessage(String(msg), '*'); } }`;
+
 const MAP_ESC = `function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }`;
 
 function buildMapHtml(me: { lat: number; lng: number }, pros: Pro[]) {
@@ -724,6 +758,7 @@ ${MAP_HEAD}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
   ${MAP_ESC}
+  ${MAP_SEND}
   var me = ${safeJson(me)};
   var pros = ${safeJson(pros)};
   var map = L.map('map').setView([me.lat, me.lng], 13);
@@ -733,7 +768,7 @@ ${MAP_HEAD}
   }).addTo(map);
   L.circleMarker([me.lat, me.lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#0a7cff', fillOpacity: 1 })
     .addTo(map).bindPopup('You are here');
-  function openPro(id) { window.ReactNativeWebView.postMessage(String(id)); }
+  function openPro(id) { sendToApp(id); }
   pros.forEach(function (p) {
     var label = (p.trade === 'Other' && p.specialty) ? p.specialty : p.trade;
     L.marker([p.lat, p.lng]).addTo(map).bindPopup(
@@ -758,6 +793,7 @@ ${MAP_HEAD}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
   ${MAP_ESC}
+  ${MAP_SEND}
   var me = ${safeJson({ lat: listing.lat, lng: listing.lng })};
   var radiusKm = ${Number(listing.radiusKm)};
   var pins = ${safeJson(pins)};
@@ -769,7 +805,7 @@ ${MAP_HEAD}
   var area = L.circle([me.lat, me.lng], { radius: radiusKm * 1000, color: '#0a7cff', weight: 1, fillColor: '#0a7cff', fillOpacity: 0.05 }).addTo(map);
   L.circleMarker([me.lat, me.lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#0a7cff', fillOpacity: 1 })
     .addTo(map).bindPopup('Your listing');
-  function openTask(id) { window.ReactNativeWebView.postMessage(String(id)); }
+  function openTask(id) { sendToApp(id); }
   pins.forEach(function (p) {
     L.circle([p.lat, p.lng], { radius: 700, color: '#ff9f0a', weight: 1, fillColor: '#ff9f0a', fillOpacity: 0.15 }).addTo(map);
     var budget = p.budget == null ? 'No budget set' : 'K' + p.budget;
@@ -854,6 +890,9 @@ ${MAP_HEAD}
     }
   }
   if (pro) updatePro(pro.lat, pro.lng);
+  window.addEventListener('message', function (e) {
+    if (e.data && e.data.fn === 'updatePro') updatePro(e.data.lat, e.data.lng);
+  });
 </script>
 </body>
 </html>`;
@@ -2467,13 +2506,10 @@ function ProTasks({ listing }: { listing: DbPro }) {
                 Blue circle: your {listing.service_radius_km} km service area. Orange pins: open tasks (approximate areas).
               </Text>
               {error ? <Text style={{ color: "#ff453a", marginHorizontal: 16 }}>Could not load tasks: {error}</Text> : null}
-              <WebView
-                style={{ flex: 1 }}
-                originWhitelist={["*"]}
-                source={{ html: mapHtml, baseUrl: "https://localhost/" }}
-                javaScriptEnabled
-                onMessage={(e) => {
-                  const t = (tasks ?? []).find((x) => x.id === e.nativeEvent.data);
+              <LeafletMap
+                html={mapHtml}
+                onMessage={(id) => {
+                  const t = (tasks ?? []).find((x) => x.id === id);
                   if (t) setOpenTask(t);
                 }}
               />
@@ -2620,12 +2656,7 @@ function JobMapScreen({ req, onBack }: { req: Req; onBack: () => void }) {
       </View>
 
       {hasCoords ? (
-        <WebView
-          style={{ flex: 1 }}
-          originWhitelist={["*"]}
-          source={{ html, baseUrl: "https://localhost/" }}
-          javaScriptEnabled
-        />
+        <LeafletMap html={html} />
       ) : null}
     </View>
   );
@@ -3326,7 +3357,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
 
 function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => void }) {
   const { bg, text, subtext, card } = useTheme();
-  const webRef = useRef<WebView>(null);
+  const mapRef = useRef<MapHandle>(null);
   const [row, setRow] = useState<TrackRow | null>(null);
   const [error, setError] = useState("");
   const [html, setHtml] = useState("");
@@ -3361,7 +3392,7 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
         )
       );
     } else if (row.pro_lat != null && row.pro_lng != null) {
-      webRef.current?.injectJavaScript(`updatePro(${row.pro_lat}, ${row.pro_lng}); true;`);
+      mapRef.current?.updatePro(row.pro_lat, row.pro_lng);
     }
   }, [row]);
 
@@ -3408,13 +3439,7 @@ function TrackScreen({ requestId, onBack }: { requestId: string; onBack: () => v
       {error ? (
         <Text style={{ color: "#ff453a", textAlign: "center", marginHorizontal: 16 }}>Could not load: {error}</Text>
       ) : html ? (
-        <WebView
-          ref={webRef}
-          style={{ flex: 1 }}
-          originWhitelist={["*"]}
-          source={{ html, baseUrl: "https://localhost/" }}
-          javaScriptEnabled
-        />
+        <LeafletMap ref={mapRef} html={html} />
       ) : (
         <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>Loading map...</Text>
       )}
@@ -4105,13 +4130,10 @@ function CustomerHome({
           ) : !dbPros ? (
             <Text style={{ color: subtext, textAlign: "center", marginTop: 40 }}>Loading pros...</Text>
           ) : view === "map" ? (
-            <WebView
-              style={{ flex: 1 }}
-              originWhitelist={["*"]}
-              source={{ html: mapHtml, baseUrl: "https://localhost/" }}
-              javaScriptEnabled
-              onMessage={(e) => {
-                const pro = results.find((p) => p.id === e.nativeEvent.data);
+            <LeafletMap
+              html={mapHtml}
+              onMessage={(id) => {
+                const pro = results.find((p) => p.id === id);
                 if (pro) setSelected(pro);
               }}
             />
@@ -4162,7 +4184,7 @@ function CustomerHome({
 
 // ---------- App ----------
 
-export default function App() {
+function AppInner() {
   const { bg, subtext } = useTheme();
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
@@ -4258,5 +4280,24 @@ export default function App() {
         <Text style={{ color: "#ffffff", fontWeight: "bold" }}>🛡 Admin</Text>
       </TouchableOpacity>
     </View>
+  );
+}
+
+// On a computer browser, keep the app a phone-sized column in the middle of the screen
+function WebShell({ children }: { children: ReactNode }) {
+  const { bg } = useTheme();
+  if (Platform.OS !== "web") return <>{children}</>;
+  return (
+    <View style={{ flex: 1, backgroundColor: bg, alignItems: "center" }}>
+      <View style={{ flex: 1, width: "100%", maxWidth: 560 }}>{children}</View>
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <WebShell>
+      <AppInner />
+    </WebShell>
   );
 }
