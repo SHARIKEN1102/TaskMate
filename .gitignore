@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# website download file (too big for GitHub)
+public/TaskMate.apk

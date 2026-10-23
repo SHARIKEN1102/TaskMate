@@ -1187,6 +1187,26 @@ function AuthShell({ children }: { children: ReactNode }) {
     </View>
   );
 
+  // On the website only: a button that downloads the Android app (the file is /TaskMate.apk)
+  const downloadApp =
+    Platform.OS === "web" ? (
+      <TouchableOpacity
+        onPress={() => Linking.openURL("/TaskMate.apk")}
+        style={{
+          marginTop: 16,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 14,
+          borderRadius: 14,
+          backgroundColor: c.chipBg,
+        }}
+      >
+        <Ionicons name="logo-android" size={20} color={c.blueText} />
+        <Text style={{ marginLeft: 8, color: c.text, fontWeight: "bold" }}>Download the Android app</Text>
+      </TouchableOpacity>
+    ) : null;
+
   if (wide) {
     return (
       <View style={{ flex: 1, flexDirection: "row", backgroundColor: c.page }}>
@@ -1220,7 +1240,10 @@ function AuthShell({ children }: { children: ReactNode }) {
           contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 32 }}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={{ width: "100%", maxWidth: 460, alignSelf: "center" }}>{card}</View>
+          <View style={{ width: "100%", maxWidth: 460, alignSelf: "center" }}>
+            {card}
+            {downloadApp}
+          </View>
         </ScrollView>
       </View>
     );
@@ -1263,7 +1286,10 @@ function AuthShell({ children }: { children: ReactNode }) {
           Find the right hands for <Text style={{ color: c.blueText }}>every job.</Text>
         </Text>
         <AuthChips center />
-        <View style={{ marginTop: 22 }}>{card}</View>
+        <View style={{ marginTop: 22 }}>
+          {card}
+          {downloadApp}
+        </View>
       </ScrollView>
     </View>
   );
