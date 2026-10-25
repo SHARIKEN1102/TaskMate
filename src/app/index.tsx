@@ -24,6 +24,7 @@ import {
   type AlertButton,
 } from "react-native";
 import AdminPanel from "../components/AdminPanel";
+import AuthWide from "../components/AuthWide";
 import LeafletMap, { type MapHandle } from "../components/LeafletMap";
 
 const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
@@ -299,14 +300,19 @@ function normalizePhone(raw: string): string | null {
   return /^\+\d{9,15}$/.test(p) ? p : null;
 }
 
+// Dark mode uses navy blue instead of black
+const DARK_BG = "#031636";
+const DARK_CARD = "#0a2a5c";
+const DARK_RAISED = "#123a78";
+
 function useTheme() {
   const isDark = useColorScheme() === "dark";
   return {
     isDark,
-    bg: isDark ? "#000000" : "#ffffff",
+    bg: isDark ? DARK_BG : "#ffffff",
     text: isDark ? "#ffffff" : "#000000",
-    subtext: isDark ? "#bbbbbb" : "#555555",
-    card: isDark ? "#1c1c1e" : "#f2f2f7",
+    subtext: isDark ? "#a9c4ea" : "#555555",
+    card: isDark ? DARK_CARD : "#f2f2f7",
   };
 }
 
@@ -464,7 +470,7 @@ function PickerButton({
           <TouchableOpacity
             activeOpacity={1}
             style={{
-              backgroundColor: isDark ? "#1c1c1e" : "#ffffff",
+              backgroundColor: isDark ? DARK_CARD : "#ffffff",
               borderTopLeftRadius: 20,
               borderTopRightRadius: 20,
               maxHeight: "75%",
@@ -906,14 +912,6 @@ ${MAP_HEAD}
 
 const LOGO_IMAGE = require("../../assets/images/login-logo.png");
 const LOGO_RATIO = 1.254;
-const HERO_PHOTOS = [
-  require("../../assets/images/hero-electrician.jpg"),
-  require("../../assets/images/hero-plumber.jpg"),
-  require("../../assets/images/hero-mechanic.jpg"),
-  require("../../assets/images/hero-carpenter.jpg"),
-  require("../../assets/images/hero-painter.jpg"),
-  require("../../assets/images/hero-cleaner.jpg"),
-];
 const SCRIPT_FONT = Platform.select({ ios: "Snell Roundhand", android: "cursive", default: "cursive" });
 
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -932,21 +930,21 @@ function useAuthColors() {
   return isDark
     ? {
         isDark,
-        page: "#0a1222",
-        card: "#121c33",
+        page: "#031636",
+        card: "#041d4a",
         text: "#ffffff",
-        sub: "#a6b4d1",
-        inputBg: "#0d1730",
-        inputBorder: "#2a3a5e",
-        placeholder: "#6f82a8",
-        blue: "#1f7aff",
-        blueDisabled: "#3a5f9e",
-        blueText: "#5aa2ff",
-        chipBg: "#17233f",
-        note: "#16223e",
-        deco: "#12203d",
-        dot: "#2a3f6e",
-        divider: "#2a3a5e",
+        sub: "#a9c8ee",
+        inputBg: "#08285a",
+        inputBorder: "#0a64c2",
+        placeholder: "#7fa0cf",
+        blue: "#0bb8fd",
+        blueDisabled: "#2a7fb0",
+        blueText: "#2ec2ff",
+        chipBg: "#0a2f66",
+        note: "#062f68",
+        deco: "#08275a",
+        dot: "#1b4a8f",
+        divider: "#12407f",
       }
     : {
         isDark,
@@ -1165,27 +1163,22 @@ function AuthLogo({ width }: { width: number }) {
 // The page around the login card. Phone: one column. Computer browser: photos on the left, card on the right.
 function AuthShell({ children }: { children: ReactNode }) {
   const c = useAuthColors();
-  const { width } = useWindowDimensions();
-  const wide = Platform.OS === "web" && width >= 900;
+  const { width, height } = useWindowDimensions();
+  const wide = Platform.OS === "web" && width >= 1000 && width / height >= 1.2;
 
-  const card = (
-    <View
-      style={{
-        backgroundColor: c.card,
-        borderRadius: 24,
-        padding: 22,
-        shadowColor: "#0a3a8f",
-        shadowOpacity: c.isDark ? 0 : 0.12,
-        shadowRadius: 18,
-        shadowOffset: { width: 0, height: 8 },
-        elevation: c.isDark ? 0 : 6,
-        borderWidth: c.isDark ? 1 : 0,
-        borderColor: c.inputBorder,
-      }}
-    >
-      {children}
-    </View>
-  );
+  const cardStyle = {
+    backgroundColor: c.card,
+    borderRadius: 24,
+    padding: 22,
+    shadowColor: "#0a3a8f",
+    shadowOpacity: c.isDark ? 0 : 0.12,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: c.isDark ? 0 : 6,
+    borderWidth: c.isDark ? 1 : 0,
+    borderColor: c.inputBorder,
+  };
+  const card = <View style={cardStyle}>{children}</View>;
 
   // On the website only: a button that downloads the Android app (the file is /TaskMate.apk)
   const downloadApp =
@@ -1209,43 +1202,9 @@ function AuthShell({ children }: { children: ReactNode }) {
 
   if (wide) {
     return (
-      <View style={{ flex: 1, flexDirection: "row", backgroundColor: c.page }}>
-        <ScrollView style={{ flex: 1.2 }} contentContainerStyle={{ padding: 40, paddingBottom: 60 }}>
-          <View style={{ alignSelf: "flex-start" }}>
-            <AuthLogo width={150} />
-          </View>
-          <Text style={{ fontSize: 46, fontWeight: "800", color: c.text, marginTop: 36, lineHeight: 52 }}>
-            Find the right hands{"\n"}
-            <Text style={{ color: c.blueText }}>for every job.</Text>
-          </Text>
-          <Text style={{ color: c.sub, fontSize: 18, marginTop: 12, marginBottom: 20 }}>
-            Connect with trusted local professionals and get things done.
-          </Text>
-          <AuthChips />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 24, marginHorizontal: -6 }}>
-            {HERO_PHOTOS.map((photo, i) => (
-              <View key={i} style={{ width: "33.33%", padding: 6 }}>
-                <View style={{ borderRadius: 16, overflow: "hidden", aspectRatio: 0.9, backgroundColor: c.chipBg }}>
-                  <Image source={photo} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
-                </View>
-              </View>
-            ))}
-          </View>
-          <Text style={{ color: c.blueText, fontSize: 22, marginTop: 18, fontFamily: SCRIPT_FONT, fontStyle: "italic" }}>
-            Real People. Real Skills. Real Solutions.
-          </Text>
-        </ScrollView>
-        <ScrollView
-          style={{ flex: 0.9 }}
-          contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 32 }}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={{ width: "100%", maxWidth: 460, alignSelf: "center" }}>
-            {card}
-            {downloadApp}
-          </View>
-        </ScrollView>
-      </View>
+      <AuthWide isDark={c.isDark} cardStyle={cardStyle} footer={downloadApp}>
+        {children}
+      </AuthWide>
     );
   }
 
@@ -1867,7 +1826,7 @@ function PhotoSlot({
       style={{
         flex: 1,
         height: 110,
-        backgroundColor: bg === "#000000" ? "#2c2c2e" : "#e5e5ea",
+        backgroundColor: bg === DARK_BG ? DARK_RAISED : "#e5e5ea",
         borderRadius: 10,
         alignItems: "center",
         justifyContent: "center",
@@ -3500,7 +3459,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                     paddingVertical: 8,
                     borderRadius: 20,
                     marginRight: 8,
-                    backgroundColor: listing.service_radius_km === km ? "#0a7cff" : bg === "#000000" ? "#2c2c2e" : "#e5e5ea",
+                    backgroundColor: listing.service_radius_km === km ? "#0a7cff" : bg === DARK_BG ? DARK_RAISED : "#e5e5ea",
                   }}
                 >
                   <Text style={{ color: listing.service_radius_km === km ? "#ffffff" : text }}>{km} km</Text>
@@ -3684,7 +3643,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                 {active && (
                   <TouchableOpacity
                     onPress={() => setJobMap(item)}
-                    style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+                    style={{ backgroundColor: card === DARK_CARD ? DARK_RAISED : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
                   >
                     <Text style={{ color: text, fontWeight: "bold" }}>📍 Location & directions</Text>
                   </TouchableOpacity>
@@ -3693,7 +3652,7 @@ function ProHome({ name, userId }: { name: string; userId: string }) {
                 {CHAT_VISIBLE.includes(item.status) && (
                   <TouchableOpacity
                     onPress={() => setChat({ requestId: item.id, title: item.customer_name || "Customer" })}
-                    style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+                    style={{ backgroundColor: card === DARK_CARD ? DARK_RAISED : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
                   >
                     <Text style={{ color: text, fontWeight: "bold" }}>
                       {item.status === "completed" ? "💬 View chat history" : "💬 Chat"}
@@ -4016,7 +3975,7 @@ function MyRequests({
             {CHAT_VISIBLE.includes(item.status) && (
               <TouchableOpacity
                 onPress={() => onChat({ requestId: item.id, title: pro?.name ?? "Pro" })}
-                style={{ backgroundColor: card === "#1c1c1e" ? "#2c2c2e" : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
+                style={{ backgroundColor: card === DARK_CARD ? DARK_RAISED : "#e5e5ea", padding: 12, borderRadius: 10, alignItems: "center", marginTop: 8 }}
               >
                 <Text style={{ color: text, fontWeight: "bold" }}>
                   {item.status === "completed" ? "💬 View chat history" : "💬 Chat"}
