@@ -26,6 +26,7 @@ import {
 import AdminPanel from "../components/AdminPanel";
 import AuthWide from "../components/AuthWide";
 import LeafletMap, { type MapHandle } from "../components/LeafletMap";
+import { LEGAL_UPDATED, PRIVACY_SECTIONS, TERMS_SECTIONS, TERMS_VERSION } from "../components/LegalText";
 
 const SUPABASE_URL = "https://uzztpfxswvuzzonbevhv.supabase.co";
 const SUPABASE_KEY = "sb_publishable__hs5cjRg1XbGl2auJQWMfg_VY2M0thO";
@@ -1254,6 +1255,136 @@ function AuthShell({ children }: { children: ReactNode }) {
   );
 }
 
+// ---------- Terms & Conditions and Privacy Policy ----------
+
+function LegalScreen({ kind, onBack }: { kind: "terms" | "privacy"; onBack: () => void }) {
+  const { bg, text, subtext, card } = useTheme();
+  const sections = kind === "terms" ? TERMS_SECTIONS : PRIVACY_SECTIONS;
+  return (
+    <View style={{ flex: 1, backgroundColor: bg, paddingTop: 56 }}>
+      <TouchableOpacity onPress={onBack} style={{ marginHorizontal: 16 }}>
+        <Text style={{ color: "#0a7cff", fontSize: 16 }}>← Back</Text>
+      </TouchableOpacity>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+        <View style={{ width: "100%", maxWidth: 760, alignSelf: "center" }}>
+          <Text style={{ color: text, fontSize: 28, fontWeight: "800", marginTop: 8 }}>
+            {kind === "terms" ? "Terms & Conditions" : "Privacy Policy"}
+          </Text>
+          <Text style={{ color: subtext, marginTop: 4, marginBottom: 12 }}>Last updated {LEGAL_UPDATED}</Text>
+          {sections.map((sec) => (
+            <View key={sec.heading} style={{ backgroundColor: card, borderRadius: 14, padding: 16, marginBottom: 12 }}>
+              <Text style={{ color: text, fontWeight: "bold", fontSize: 16, marginBottom: 6 }}>{sec.heading}</Text>
+              {sec.paragraphs.map((para, i) => (
+                <Text key={i} style={{ color: text, lineHeight: 21, marginBottom: 6 }}>
+                  {para}
+                </Text>
+              ))}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+// The tick box on the sign-up form and on the "please accept" screen
+function ConsentRow({
+  checked,
+  onToggle,
+  onTerms,
+  onPrivacy,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  onTerms: () => void;
+  onPrivacy: () => void;
+}) {
+  const c = useAuthColors();
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-start", marginBottom: 16 }}>
+      <TouchableOpacity
+        onPress={onToggle}
+        style={{
+          width: 24,
+          height: 24,
+          borderRadius: 6,
+          borderWidth: 2,
+          borderColor: checked ? c.blue : c.inputBorder,
+          backgroundColor: checked ? c.blue : "transparent",
+          alignItems: "center",
+          justifyContent: "center",
+          marginRight: 10,
+          marginTop: 1,
+        }}
+      >
+        {checked ? <Ionicons name="checkmark" size={16} color="#ffffff" /> : null}
+      </TouchableOpacity>
+      <Text style={{ flex: 1, color: c.sub, fontSize: 13, lineHeight: 19 }}>
+        I am 18 or older and I agree to the{" "}
+        <Text onPress={onTerms} style={{ color: c.blueText, fontWeight: "bold" }}>
+          Terms & Conditions
+        </Text>{" "}
+        and{" "}
+        <Text onPress={onPrivacy} style={{ color: c.blueText, fontWeight: "bold" }}>
+          Privacy Policy
+        </Text>
+        .
+      </Text>
+    </View>
+  );
+}
+
+// Shown to people who already have an account but have not accepted the current terms yet
+function TermsGate({ onAccepted }: { onAccepted: () => void }) {
+  const c = useAuthColors();
+  const [agree, setAgree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [legal, setLegal] = useState<"terms" | "privacy" | null>(null);
+
+  async function accept() {
+    if (!agree) {
+      Alert.alert("Please tick the box", "You need to agree to the Terms & Conditions and Privacy Policy to continue.");
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase.auth.updateUser({
+      data: { terms_version: TERMS_VERSION, terms_accepted_at: new Date().toISOString() },
+    });
+    setBusy(false);
+    if (error) {
+      Alert.alert("Could not save", error.message);
+      return;
+    }
+    onAccepted();
+  }
+
+  if (legal) return <LegalScreen kind={legal} onBack={() => setLegal(null)} />;
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: c.page }}
+      contentContainerStyle={{ paddingTop: 100, paddingHorizontal: 20, paddingBottom: 40 }}
+    >
+      <View style={{ width: "100%", maxWidth: 480, alignSelf: "center" }}>
+        <Text style={{ fontSize: 28, fontWeight: "800", color: c.text }}>Before you continue</Text>
+        <Text style={{ color: c.sub, marginTop: 8, marginBottom: 20 }}>
+          Please read and accept the TaskMate Terms & Conditions and Privacy Policy to keep using the app.
+        </Text>
+        <ConsentRow
+          checked={agree}
+          onToggle={() => setAgree(!agree)}
+          onTerms={() => setLegal("terms")}
+          onPrivacy={() => setLegal("privacy")}
+        />
+        <AuthButton label={busy ? "Saving..." : "Accept and continue"} icon="checkmark-outline" onPress={accept} disabled={busy} />
+        <TouchableOpacity onPress={() => supabase.auth.signOut()} style={{ marginTop: 20 }}>
+          <Text style={{ color: c.sub, textAlign: "center" }}>Log out</Text>
+        </TouchableOpacity>
+      </View>
+    </ScrollView>
+  );
+}
+
 function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }) {
   const c = useAuthColors();
   const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
@@ -1265,6 +1396,8 @@ function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [agree, setAgree] = useState(false);
+  const [legal, setLegal] = useState<"terms" | "privacy" | null>(null);
 
   async function submit() {
     if (!email.trim() || !password) {
@@ -1281,11 +1414,30 @@ function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }
         Alert.alert("Check your phone number", "Enter a valid phone number, for example 0977 123 456.");
         return;
       }
+      if (password.length < 8) {
+        Alert.alert("Password too short", "Please use at least 8 characters.");
+        return;
+      }
+      if (!agree) {
+        Alert.alert(
+          "Please accept the terms",
+          "You need to tick the box to agree to the Terms & Conditions and Privacy Policy before you can create an account."
+        );
+        return;
+      }
       setBusy(true);
       const { error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
-        options: { data: { full_name: fullName.trim(), role, phone: normalized } },
+        options: {
+          data: {
+            full_name: fullName.trim(),
+            role,
+            phone: normalized,
+            terms_version: TERMS_VERSION,
+            terms_accepted_at: new Date().toISOString(),
+          },
+        },
       });
       if (error) Alert.alert("Sign up failed", error.message);
       setBusy(false);
@@ -1352,6 +1504,10 @@ function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }
       <Text style={{ color: c.sub, fontSize: 15, marginTop: 4, marginBottom: 20 }}>{sub}</Text>
     </>
   );
+
+  if (legal) {
+    return <LegalScreen kind={legal} onBack={() => setLegal(null)} />;
+  }
 
   if (mode === "forgot") {
     return (
@@ -1454,8 +1610,14 @@ function AuthScreen({ onResetStart }: { onResetStart: (value: boolean) => void }
           icon="lock-closed-outline"
           value={password}
           onChangeText={setPassword}
-          placeholder="At least 6 characters"
+          placeholder="At least 8 characters"
           secure
+        />
+        <ConsentRow
+          checked={agree}
+          onToggle={() => setAgree(!agree)}
+          onTerms={() => setLegal("terms")}
+          onPrivacy={() => setLegal("privacy")}
         />
         <AuthButton label={busy ? "Please wait..." : "Sign up"} icon="person-add-outline" onPress={submit} disabled={busy} />
         <AuthDivider />
@@ -1503,8 +1665,8 @@ function NewPasswordScreen({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
 
   async function save() {
-    if (password.length < 6) {
-      Alert.alert("Password too short", "Please use at least 6 characters.");
+    if (password.length < 8) {
+      Alert.alert("Password too short", "Please use at least 8 characters.");
       return;
     }
     if (password !== confirm) {
@@ -1542,7 +1704,7 @@ function NewPasswordScreen({ onDone }: { onDone: () => void }) {
       <TextInput
         value={password}
         onChangeText={setPassword}
-        placeholder="New password (at least 6 characters)"
+        placeholder="New password (at least 8 characters)"
         placeholderTextColor={subtext}
         secureTextEntry
         autoCapitalize="none"
@@ -4508,6 +4670,8 @@ function AppInner({ onAuthScreen }: { onAuthScreen: (value: boolean) => void }) 
   const [adminMode, setAdminMode] = useState(true);
   // True while someone is resetting a forgotten password (after the emailed code is accepted)
   const [resetting, setResetting] = useState(false);
+  // True after this person accepts the current Terms on this phone
+  const [termsDone, setTermsDone] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -4523,6 +4687,7 @@ function AppInner({ onAuthScreen }: { onAuthScreen: (value: boolean) => void }) 
       setProfile(null);
       setIsAdmin(false);
       setAdminMode(true);
+      setTermsDone(false);
       return;
     }
     (async () => {
@@ -4556,6 +4721,10 @@ function AppInner({ onAuthScreen }: { onAuthScreen: (value: boolean) => void }) 
   if (!session || !profile) return <AuthScreen onResetStart={setResetting} />;
 
   if (profile.suspended && !isAdmin) return <SuspendedScreen />;
+
+  // Everyone must accept the current Terms & Privacy Policy (older accounts are asked once)
+  const termsOk = termsDone || session.user.user_metadata?.terms_version === TERMS_VERSION;
+  if (!termsOk) return <TermsGate onAccepted={() => setTermsDone(true)} />;
 
   if (isAdmin && adminMode) {
     return <AdminPanel supabase={supabase} onExit={() => setAdminMode(false)} />;
